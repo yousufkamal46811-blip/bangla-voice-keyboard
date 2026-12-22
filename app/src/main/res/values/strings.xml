@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bangla Voice</string>
+    <string name="ime_label">Bangla Voice Keyboard</string>
+    <string name="subtype_bangla">বাংলা (ফোনেটিক + ভয়েস)</string>
+    <string name="subtype_english">English (US + Voice)</string>
+    <string name="setup_subtitle">iQOO Z11 Turbo Edition • OriginOS / Funtouch OS</string>
+    <string name="step_enable_title">1. Enable Keyboard</string>
+    <string name="step_enable_desc">Turn on Bangla Voice Keyboard in Android Input Settings.</string>
+    <string name="step_select_title">2. Set as Active Keyboard</string>
+    <string name="step_select_desc">Switch your current input method to Bangla Voice.</string>
+    <string name="step_mic_title">3. Grant Microphone Access</string>
+    <string name="step_mic_desc">Required for real-time Bangla &amp; English voice typing.</string>
+    <string name="cd_hero_banner">Acoustic waveform keyboard illustration</string>
+    <string name="cd_mic_toggle">Toggle voice typing</string>
+    <string name="cd_switch_lang">Switch keyboard language</string>
+    <string name="cd_clipboard">Open clipboard history</string>
+    <string name="cd_settings">Open keyboard settings</string>
+    <string name="cd_pin_clip">Pin or unpin clipboard item</string>
+    <string name="cd_delete_clip">Delete clipboard item</string>
+    <string name="cd_copy_clip">Copy clipboard item</string>
+    <string name="cd_toggle_key_visibility">Toggle API key visibility</string>
+</resources>

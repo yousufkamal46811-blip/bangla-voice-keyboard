@@ -1,0 +1,258 @@
+package com.iqoo.banglaime.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.iqoo.banglaime.clipboard.ClipboardCleanupWorker
+import com.iqoo.banglaime.clipboard.ClipboardDatabase
+import com.iqoo.banglaime.clipboard.ClipboardItem
+import com.iqoo.banglaime.clipboard.ClipboardRepository
+import com.iqoo.banglaime.ime.ImeService
+import com.iqoo.banglaime.phonetic.BanglaPhoneticEngine
+import com.iqoo.banglaime.prefs.KeyboardPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class SetupUiState(
+    val isImeEnabled: Boolean = false,
+    val isImeSelected: Boolean = false,
+    val hasMicPermission: Boolean = false,
+    val isBanglaMode: Boolean = true,
+    val portraitHeightDp: Int = KeyboardPreferences.DEFAULT_PORTRAIT_HEIGHT_DP,
+    val landscapeHeightDp: Int = KeyboardPreferences.DEFAULT_LANDSCAPE_HEIGHT_DP,
+    val showNumberRow: Boolean = true,
+    val themeMode: String = KeyboardPreferences.THEME_SYSTEM,
+    val clipboardTtlMinutes: Int = KeyboardPreferences.DEFAULT_CLIPBOARD_TTL_MINUTES,
+    val sttProvider: String = KeyboardPreferences.PROVIDER_ANDROID,
+    val sttApiKey: String = "",
+    val whisperEndpoint: String = KeyboardPreferences.DEFAULT_WHISPER_ENDPOINT,
+    val whisperModel: String = KeyboardPreferences.DEFAULT_WHISPER_MODEL,
+    val preferBuiltInMic: Boolean = true,
+    val sandboxText: String = "",
+    val phoneticInput: String = "ami bangla bhalobashi",
+    val phoneticOutput: String = BanglaPhoneticEngine.transliterate("ami bangla bhalobashi"),
+    val phoneticSuggestions: List<String> = BanglaPhoneticEngine.suggest("bhalobashi"),
+    val statusBanner: String? = null,
+)
+
+class SetupViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    val prefs = KeyboardPreferences(appContext)
+    private val clipboardRepo = ClipboardRepository(
+        ClipboardDatabase.getInstance(appContext).clipboardDao(),
+    )
+
+    private val _uiState = MutableStateFlow(loadInitialState())
+    val uiState: StateFlow<SetupUiState> = _uiState.asStateFlow()
+
+    val clipboardItems: StateFlow<List<ClipboardItem>> = clipboardRepo.observeAll()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    init {
+        ClipboardCleanupWorker.schedulePeriodicCleanup(appContext)
+        refreshSystemStatus()
+    }
+
+    private fun loadInitialState(): SetupUiState {
+        val sample = "ami bangla bhalobashi"
+        return SetupUiState(
+            isBanglaMode = prefs.isBanglaMode,
+            portraitHeightDp = prefs.portraitHeightDp,
+            landscapeHeightDp = prefs.landscapeHeightDp,
+            showNumberRow = prefs.showNumberRow,
+            themeMode = prefs.themeMode,
+            clipboardTtlMinutes = prefs.clipboardTtlMinutes,
+            sttProvider = prefs.sttProvider,
+            sttApiKey = prefs.sttApiKey,
+            whisperEndpoint = prefs.whisperEndpoint,
+            whisperModel = prefs.whisperModel,
+            preferBuiltInMic = prefs.preferBuiltInMic,
+            phoneticInput = sample,
+            phoneticOutput = BanglaPhoneticEngine.transliterate(sample),
+            phoneticSuggestions = BanglaPhoneticEngine.suggest(sample.substringAfterLast(' ')),
+        )
+    }
+
+    fun refreshSystemStatus() {
+        val imm = appContext.getSystemService(InputMethodManager::class.java)
+        val expectedComponent = ComponentName(appContext, ImeService::class.java)
+        val expectedId = expectedComponent.flattenToShortString()
+        val expectedFullId = expectedComponent.flattenToString()
+
+        val enabled = imm?.enabledInputMethodList?.any { info ->
+            info.packageName == appContext.packageName ||
+                info.id == expectedId ||
+                info.id == expectedFullId
+        } ?: false
+
+        val defaultIme = Settings.Secure.getString(
+            appContext.contentResolver,
+            Settings.Secure.DEFAULT_INPUT_METHOD,
+        ).orEmpty()
+
+        val selected = defaultIme == expectedId ||
+            defaultIme == expectedFullId ||
+            defaultIme.startsWith("${appContext.packageName}/")
+
+        val micGranted = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        _uiState.update {
+            it.copy(
+                isImeEnabled = enabled,
+                isImeSelected = selected,
+                hasMicPermission = micGranted,
+                isBanglaMode = prefs.isBanglaMode,
+            )
+        }
+    }
+
+    fun updateSandboxText(text: String) {
+        _uiState.update { it.copy(sandboxText = text) }
+    }
+
+    fun appendSandboxText(text: String) {
+        _uiState.update { it.copy(sandboxText = it.sandboxText + text) }
+    }
+
+    fun updatePhoneticInput(input: String) {
+        val lastWord = input.trim().substringAfterLast(' ', "")
+        _uiState.update {
+            it.copy(
+                phoneticInput = input,
+                phoneticOutput = BanglaPhoneticEngine.transliterate(input),
+                phoneticSuggestions = if (lastWord.isNotEmpty()) {
+                    BanglaPhoneticEngine.suggest(lastWord)
+                } else {
+                    emptyList()
+                },
+            )
+        }
+    }
+
+    fun setBanglaMode(enabled: Boolean) {
+        prefs.isBanglaMode = enabled
+        _uiState.update { it.copy(isBanglaMode = enabled) }
+    }
+
+    fun setShowNumberRow(show: Boolean) {
+        prefs.showNumberRow = show
+        _uiState.update { it.copy(showNumberRow = show) }
+    }
+
+    fun setThemeMode(mode: String) {
+        prefs.themeMode = mode
+        _uiState.update { it.copy(themeMode = prefs.themeMode) }
+    }
+
+    fun setPortraitHeight(heightDp: Int) {
+        prefs.portraitHeightDp = heightDp
+        _uiState.update { it.copy(portraitHeightDp = prefs.portraitHeightDp) }
+    }
+
+    fun setLandscapeHeight(heightDp: Int) {
+        prefs.landscapeHeightDp = heightDp
+        _uiState.update { it.copy(landscapeHeightDp = prefs.landscapeHeightDp) }
+    }
+
+    fun setSttProvider(provider: String) {
+        prefs.sttProvider = provider
+        _uiState.update { it.copy(sttProvider = prefs.sttProvider) }
+    }
+
+    fun setPreferBuiltInMic(prefer: Boolean) {
+        prefs.preferBuiltInMic = prefer
+        _uiState.update { it.copy(preferBuiltInMic = prefer) }
+    }
+
+    fun saveWhisperConfig(endpoint: String, model: String, apiKey: String) {
+        prefs.whisperEndpoint = endpoint
+        prefs.whisperModel = model
+        prefs.sttApiKey = apiKey
+        _uiState.update {
+            it.copy(
+                whisperEndpoint = prefs.whisperEndpoint,
+                whisperModel = prefs.whisperModel,
+                sttApiKey = prefs.sttApiKey,
+                statusBanner = "Whisper STT settings saved",
+            )
+        }
+    }
+
+    fun setClipboardTtl(minutes: Int) {
+        prefs.clipboardTtlMinutes = minutes
+        _uiState.update { it.copy(clipboardTtlMinutes = prefs.clipboardTtlMinutes) }
+        ClipboardCleanupWorker.runImmediateCleanup(appContext)
+    }
+
+    fun addManualClip(text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            clipboardRepo.saveClip(text)
+        }
+        _uiState.update { it.copy(statusBanner = "Saved to clipboard vault") }
+    }
+
+    fun captureCurrentClipboard() {
+        val cm = appContext.getSystemService(ClipboardManager::class.java) ?: return
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(appContext)?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                clipboardRepo.saveClip(text)
+            }
+            _uiState.update { it.copy(statusBanner = "Imported current system clipboard") }
+        } else {
+            _uiState.update { it.copy(statusBanner = "System clipboard is currently empty") }
+        }
+    }
+
+    fun copyClipToSystem(text: String) {
+        val cm = appContext.getSystemService(ClipboardManager::class.java) ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("Bangla Voice Clip", text))
+        _uiState.update { it.copy(statusBanner = "Copied to clipboard") }
+    }
+
+    fun togglePin(item: ClipboardItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            clipboardRepo.updatePinState(item.id, !item.isPinned)
+        }
+    }
+
+    fun deleteClip(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            clipboardRepo.deleteById(id)
+        }
+    }
+
+    fun clearUnpinnedClips() {
+        viewModelScope.launch(Dispatchers.IO) {
+            clipboardRepo.clearAllUnpinned()
+        }
+        _uiState.update { it.copy(statusBanner = "Cleared unpinned clipboard items") }
+    }
+
+    fun clearStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+}

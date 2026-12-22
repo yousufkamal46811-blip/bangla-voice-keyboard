@@ -1,0 +1,6 @@
+{
+  "name": "Bangla Voice",
+  "description": "Bangla & English phonetic voice keyboard optimized for iQOO Z11 Turbo with live waveform, Whisper fallback, and smart clipboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
