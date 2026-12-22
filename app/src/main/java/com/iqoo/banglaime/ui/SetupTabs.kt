@@ -431,11 +431,18 @@ fun SetupDashboardTab(
 @Composable
 fun KeyboardSettingsTab(
     state: SetupUiState,
-    onSetBanglaMode: (Boolean) -> Unit,
+    onSetTypingMode: (String) -> Unit,
+    onSetSpacebarSwipeAction: (String) -> Unit,
     onSetShowNumberRow: (Boolean) -> Unit,
+    onSetBoldKeyLabels: (Boolean) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetPortraitHeight: (Int) -> Unit,
     onSetLandscapeHeight: (Int) -> Unit,
+    onSetKeyboardWidthPercent: (Int) -> Unit,
+    onSetKeyboardAlignment: (String) -> Unit,
+    onSetBottomOffsetDp: (Int) -> Unit,
+    onSetKeyFontScalePercent: (Int) -> Unit,
+    onResetDefaults: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -444,38 +451,24 @@ fun KeyboardSettingsTab(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = "Keyboard Appearance & Layout",
-            style = MaterialTheme.typography.headlineSmall,
-        )
-
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        Row(
             modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Text(
+                text = "Keyboard & Layout",
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            OutlinedButton(
+                onClick = onResetDefaults,
+                modifier = Modifier.testTag("reset_layout_defaults_button"),
             ) {
-                ToggleSettingRow(
-                    title = "Bangla Phonetic Mode",
-                    subtitle = "Default to Avro-style Bangla phonetic input instead of English",
-                    checked = state.isBanglaMode,
-                    testTag = "toggle_bangla_mode",
-                    onCheckedChange = onSetBanglaMode,
-                )
-                ToggleSettingRow(
-                    title = "Dedicated Number Row",
-                    subtitle = "Show ১–০ (Bangla) or 1–0 (English) above top letter row",
-                    checked = state.showNumberRow,
-                    testTag = "toggle_number_row",
-                    onCheckedChange = onSetShowNumberRow,
-                )
+                Text("ডিফল্ট রিসেট")
             }
         }
 
+        // 3 Typing Modes + Spacebar Swipe
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -486,23 +479,85 @@ fun KeyboardSettingsTab(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Keyboard Theme",
-                    style = MaterialTheme.typography.titleMedium,
+                Text("Active Typing Mode", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        KeyboardPreferences.MODE_AVRO to "অভ্র (Phonetic)",
+                        KeyboardPreferences.MODE_BANGLA_DIRECT to "বাংলা (Probhat)",
+                        KeyboardPreferences.MODE_ENGLISH to "English",
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = state.typingMode == mode,
+                            onClick = { onSetTypingMode(mode) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("typing_mode_chip_$mode"),
+                        )
+                    }
+                }
+
+                Text("Spacebar Horizontal Swipe", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = state.spacebarSwipeAction == KeyboardPreferences.SWIPE_MODE_SWITCH,
+                        onClick = { onSetSpacebarSwipeAction(KeyboardPreferences.SWIPE_MODE_SWITCH) },
+                        label = { Text("Mode Switch") },
+                        modifier = Modifier.testTag("swipe_mode_switch_chip"),
+                    )
+                    FilterChip(
+                        selected = state.spacebarSwipeAction == KeyboardPreferences.SWIPE_CURSOR_SLIDE,
+                        onClick = { onSetSpacebarSwipeAction(KeyboardPreferences.SWIPE_CURSOR_SLIDE) },
+                        label = { Text("Cursor Slide") },
+                        modifier = Modifier.testTag("swipe_cursor_slide_chip"),
+                    )
+                }
+
+                ToggleSettingRow(
+                    title = "Dedicated Number Row",
+                    subtitle = "Show ১–০ / 1–0 row above letters (default OFF)",
+                    checked = state.showNumberRow,
+                    testTag = "toggle_number_row",
+                    onCheckedChange = onSetShowNumberRow,
                 )
-                val themeOptions = listOf(
-                    KeyboardPreferences.THEME_SYSTEM to "System",
-                    KeyboardPreferences.THEME_LIGHT to "Light",
-                    KeyboardPreferences.THEME_DARK to "Dark",
-                    KeyboardPreferences.THEME_AMOLED to "AMOLED",
+                ToggleSettingRow(
+                    title = "Bold Key Letters",
+                    subtitle = "Render primary keycap labels in bold weight",
+                    checked = state.boldKeyLabels,
+                    testTag = "toggle_bold_labels",
+                    onCheckedChange = onSetBoldKeyLabels,
                 )
+            }
+        }
+
+        // Theme Picker
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Keyboard Theme", style = MaterialTheme.typography.titleMedium)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    themeOptions.forEach { (key, label) ->
+                    listOf(
+                        KeyboardPreferences.THEME_DARK to "Charcoal Dark",
+                        KeyboardPreferences.THEME_LIGHT to "Light",
+                        KeyboardPreferences.THEME_AMOLED to "AMOLED",
+                        KeyboardPreferences.THEME_SYSTEM to "System",
+                    ).forEach { (key, label) ->
                         FilterChip(
                             selected = state.themeMode == key,
                             onClick = { onSetThemeMode(key) },
@@ -514,6 +569,7 @@ fun KeyboardSettingsTab(
             }
         }
 
+        // Size, Font & Position Customizer
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -522,56 +578,109 @@ fun KeyboardSettingsTab(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Ergonomic Key Heights",
-                    style = MaterialTheme.typography.titleMedium,
+                Text("Size, Font & Position", style = MaterialTheme.typography.titleMedium)
+
+                LabeledSlider(
+                    title = "Portrait Height",
+                    valueLabel = "${state.portraitHeightDp} dp",
+                    value = state.portraitHeightDp.toFloat(),
+                    range = KeyboardPreferences.MIN_PORTRAIT_HEIGHT_DP.toFloat()..
+                        KeyboardPreferences.MAX_PORTRAIT_HEIGHT_DP.toFloat(),
+                    testTag = "portrait_height_slider",
+                    onChange = { onSetPortraitHeight(it.roundToInt()) },
                 )
 
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Portrait Height", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "${state.portraitHeightDp} dp",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                LabeledSlider(
+                    title = "Landscape Height",
+                    valueLabel = "${state.landscapeHeightDp} dp",
+                    value = state.landscapeHeightDp.toFloat(),
+                    range = KeyboardPreferences.MIN_LANDSCAPE_HEIGHT_DP.toFloat()..
+                        KeyboardPreferences.MAX_LANDSCAPE_HEIGHT_DP.toFloat(),
+                    testTag = "landscape_height_slider",
+                    onChange = { onSetLandscapeHeight(it.roundToInt()) },
+                )
+
+                LabeledSlider(
+                    title = "Keyboard Width",
+                    valueLabel = "${state.keyboardWidthPercent}%",
+                    value = state.keyboardWidthPercent.toFloat(),
+                    range = KeyboardPreferences.MIN_WIDTH_PERCENT.toFloat()..
+                        KeyboardPreferences.MAX_WIDTH_PERCENT.toFloat(),
+                    testTag = "keyboard_width_slider",
+                    onChange = { onSetKeyboardWidthPercent(it.roundToInt()) },
+                )
+
+                Text("Horizontal Alignment", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        KeyboardPreferences.ALIGN_LEFT to "বামে (Left)",
+                        KeyboardPreferences.ALIGN_CENTER to "মাঝে (Center)",
+                        KeyboardPreferences.ALIGN_RIGHT to "ডানে (Right)",
+                    ).forEach { (align, label) ->
+                        FilterChip(
+                            selected = state.keyboardAlignment == align,
+                            onClick = { onSetKeyboardAlignment(align) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("align_chip_$align"),
                         )
                     }
-                    Slider(
-                        value = state.portraitHeightDp.toFloat(),
-                        onValueChange = { onSetPortraitHeight(it.roundToInt()) },
-                        valueRange = KeyboardPreferences.MIN_PORTRAIT_HEIGHT_DP.toFloat()..
-                            KeyboardPreferences.MAX_PORTRAIT_HEIGHT_DP.toFloat(),
-                        modifier = Modifier.testTag("portrait_height_slider"),
-                    )
                 }
 
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Landscape Height", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "${state.landscapeHeightDp} dp",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    Slider(
-                        value = state.landscapeHeightDp.toFloat(),
-                        onValueChange = { onSetLandscapeHeight(it.roundToInt()) },
-                        valueRange = KeyboardPreferences.MIN_LANDSCAPE_HEIGHT_DP.toFloat()..
-                            KeyboardPreferences.MAX_LANDSCAPE_HEIGHT_DP.toFloat(),
-                        modifier = Modifier.testTag("landscape_height_slider"),
-                    )
-                }
+                LabeledSlider(
+                    title = "Vertical Bottom Offset",
+                    valueLabel = "${state.bottomOffsetDp} dp",
+                    value = state.bottomOffsetDp.toFloat(),
+                    range = KeyboardPreferences.MIN_BOTTOM_OFFSET_DP.toFloat()..
+                        KeyboardPreferences.MAX_BOTTOM_OFFSET_DP.toFloat(),
+                    testTag = "bottom_offset_slider",
+                    onChange = { onSetBottomOffsetDp(it.roundToInt()) },
+                )
+
+                LabeledSlider(
+                    title = "Key Font Size Scale",
+                    valueLabel = "${state.keyFontScalePercent}%",
+                    value = state.keyFontScalePercent.toFloat(),
+                    range = KeyboardPreferences.MIN_FONT_SCALE_PERCENT.toFloat()..
+                        KeyboardPreferences.MAX_FONT_SCALE_PERCENT.toFloat(),
+                    testTag = "font_scale_slider",
+                    onChange = { onSetKeyFontScalePercent(it.roundToInt()) },
+                )
             }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun LabeledSlider(
+    title: String,
+    valueLabel: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    testTag: String,
+    onChange: (Float) -> Unit,
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                valueLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.testTag(testTag),
+        )
     }
 }
 
@@ -581,11 +690,17 @@ fun VoiceSettingsTab(
     onSetSttProvider: (String) -> Unit,
     onSetPreferBuiltInMic: (Boolean) -> Unit,
     onSaveWhisperConfig: (endpoint: String, model: String, apiKey: String) -> Unit,
+    onSetAutoProofreadVoice: (Boolean) -> Unit,
+    onSaveGeminiConfig: (model: String, apiKey: String) -> Unit,
 ) {
     var endpointDraft by remember(state.whisperEndpoint) { mutableStateOf(state.whisperEndpoint) }
     var modelDraft by remember(state.whisperModel) { mutableStateOf(state.whisperModel) }
     var apiKeyDraft by remember(state.sttApiKey) { mutableStateOf(state.sttApiKey) }
     var showApiKey by remember { mutableStateOf(false) }
+
+    var geminiModelDraft by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
+    var geminiKeyDraft by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
+    var showGeminiKey by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -595,7 +710,7 @@ fun VoiceSettingsTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            text = "Voice Typing & Whisper Fallback",
+            text = "Voice Typing & AI Proofreader",
             style = MaterialTheme.typography.headlineSmall,
         )
 
@@ -615,16 +730,16 @@ fun VoiceSettingsTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
+                        selected = state.sttProvider == KeyboardPreferences.PROVIDER_WHISPER,
+                        onClick = { onSetSttProvider(KeyboardPreferences.PROVIDER_WHISPER) },
+                        label = { Text("Groq / Whisper") },
+                        modifier = Modifier.testTag("provider_whisper_chip"),
+                    )
+                    FilterChip(
                         selected = state.sttProvider == KeyboardPreferences.PROVIDER_ANDROID,
                         onClick = { onSetSttProvider(KeyboardPreferences.PROVIDER_ANDROID) },
                         label = { Text("Android Speech") },
                         modifier = Modifier.testTag("provider_android_chip"),
-                    )
-                    FilterChip(
-                        selected = state.sttProvider == KeyboardPreferences.PROVIDER_WHISPER,
-                        onClick = { onSetSttProvider(KeyboardPreferences.PROVIDER_WHISPER) },
-                        label = { Text("Whisper / Groq") },
-                        modifier = Modifier.testTag("provider_whisper_chip"),
                     )
                     FilterChip(
                         selected = state.sttProvider == KeyboardPreferences.PROVIDER_GOOGLE_STT,
@@ -636,7 +751,7 @@ fun VoiceSettingsTab(
 
                 ToggleSettingRow(
                     title = "Prefer Built-in Microphone",
-                    subtitle = "Routes Whisper capture to iQOO internal mic to avoid Bluetooth SCO lag on OriginOS",
+                    subtitle = "Routes Whisper capture to internal mic to avoid Bluetooth SCO lag on OriginOS",
                     checked = state.preferBuiltInMic,
                     testTag = "toggle_builtin_mic",
                     onCheckedChange = onSetPreferBuiltInMic,
@@ -644,6 +759,7 @@ fun VoiceSettingsTab(
             }
         }
 
+        // Groq / Whisper Configuration
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -654,12 +770,9 @@ fun VoiceSettingsTab(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Text("Groq / Whisper STT Configuration", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "Whisper / OpenAI-Compatible STT Fallback",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = "Long-press the keyboard mic key anytime to force Whisper fallback, or let it trigger automatically on network/recognizer failure.",
+                    text = "Pre-configured for Groq Whisper Large v3 with Bangla prompt conditioning. Long-press the mic icon anytime to force AudioRecord Whisper capture.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -677,7 +790,7 @@ fun VoiceSettingsTab(
                 OutlinedTextField(
                     value = modelDraft,
                     onValueChange = { modelDraft = it },
-                    label = { Text("Model ID") },
+                    label = { Text("Whisper Model") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -688,18 +801,26 @@ fun VoiceSettingsTab(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf("whisper-1", "whisper-large-v3", "gpt-4o-mini-transcribe").forEach { preset ->
-                        SuggestionChip(
-                            onClick = { modelDraft = preset },
-                            label = { Text(preset) },
-                        )
-                    }
+                    SuggestionChip(
+                        onClick = {
+                            endpointDraft = KeyboardPreferences.DEFAULT_WHISPER_ENDPOINT
+                            modelDraft = KeyboardPreferences.DEFAULT_WHISPER_MODEL
+                        },
+                        label = { Text("Groq whisper-large-v3") },
+                    )
+                    SuggestionChip(
+                        onClick = {
+                            endpointDraft = "https://api.openai.com/v1/audio/transcriptions"
+                            modelDraft = "whisper-1"
+                        },
+                        label = { Text("OpenAI whisper-1") },
+                    )
                 }
 
                 OutlinedTextField(
                     value = apiKeyDraft,
                     onValueChange = { apiKeyDraft = it },
-                    label = { Text("STT API Key") },
+                    label = { Text("Groq / Whisper API Key") },
                     singleLine = true,
                     visualTransformation = if (showApiKey) {
                         VisualTransformation.None
@@ -725,10 +846,94 @@ fun VoiceSettingsTab(
                         .fillMaxWidth()
                         .testTag("save_whisper_config_button"),
                 ) {
-                    Text("Save Voice Configuration")
+                    Text("Save Whisper Settings")
                 }
             }
         }
+
+        // Gemini AI Auto-Proofreader Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("✨ Gemini AI Auto-Proofreader", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Automatically fixes Bangla & English spelling, juktoborno, and punctuation after voice typing, or tap ✨ বানান on the keyboard toolbar to proofread typed text.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                ToggleSettingRow(
+                    title = "Auto-Proofread Voice Output",
+                    subtitle = "Run Gemini spelling cleanup before committing dictated text",
+                    checked = state.autoProofreadVoice,
+                    testTag = "toggle_auto_proofread_voice",
+                    onCheckedChange = onSetAutoProofreadVoice,
+                )
+
+                OutlinedTextField(
+                    value = geminiModelDraft,
+                    onValueChange = { geminiModelDraft = it },
+                    label = { Text("Gemini Model") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gemini_model_input"),
+                )
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash").forEach { preset ->
+                        SuggestionChip(
+                            onClick = { geminiModelDraft = preset },
+                            label = { Text(preset) },
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = geminiKeyDraft,
+                    onValueChange = { geminiKeyDraft = it },
+                    label = { Text("Gemini API Key") },
+                    singleLine = true,
+                    visualTransformation = if (showGeminiKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                            Icon(
+                                imageVector = if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = stringResource(id = R.string.cd_toggle_key_visibility),
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gemini_apikey_input"),
+                )
+
+                Button(
+                    onClick = { onSaveGeminiConfig(geminiModelDraft, geminiKeyDraft) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_gemini_config_button"),
+                ) {
+                    Text("Save Gemini AI Settings")
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 

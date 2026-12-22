@@ -31,17 +31,27 @@ data class SetupUiState(
     val isImeEnabled: Boolean = false,
     val isImeSelected: Boolean = false,
     val hasMicPermission: Boolean = false,
+    val typingMode: String = KeyboardPreferences.MODE_AVRO,
     val isBanglaMode: Boolean = true,
+    val spacebarSwipeAction: String = KeyboardPreferences.SWIPE_MODE_SWITCH,
     val portraitHeightDp: Int = KeyboardPreferences.DEFAULT_PORTRAIT_HEIGHT_DP,
     val landscapeHeightDp: Int = KeyboardPreferences.DEFAULT_LANDSCAPE_HEIGHT_DP,
-    val showNumberRow: Boolean = true,
-    val themeMode: String = KeyboardPreferences.THEME_SYSTEM,
+    val keyboardWidthPercent: Int = KeyboardPreferences.DEFAULT_WIDTH_PERCENT,
+    val keyboardAlignment: String = KeyboardPreferences.ALIGN_CENTER,
+    val bottomOffsetDp: Int = KeyboardPreferences.DEFAULT_BOTTOM_OFFSET_DP,
+    val keyFontScalePercent: Int = KeyboardPreferences.DEFAULT_FONT_SCALE_PERCENT,
+    val boldKeyLabels: Boolean = false,
+    val showNumberRow: Boolean = false,
+    val themeMode: String = KeyboardPreferences.THEME_DARK,
     val clipboardTtlMinutes: Int = KeyboardPreferences.DEFAULT_CLIPBOARD_TTL_MINUTES,
-    val sttProvider: String = KeyboardPreferences.PROVIDER_ANDROID,
+    val sttProvider: String = KeyboardPreferences.PROVIDER_WHISPER,
     val sttApiKey: String = "",
     val whisperEndpoint: String = KeyboardPreferences.DEFAULT_WHISPER_ENDPOINT,
     val whisperModel: String = KeyboardPreferences.DEFAULT_WHISPER_MODEL,
     val preferBuiltInMic: Boolean = true,
+    val geminiApiKey: String = "",
+    val geminiModel: String = KeyboardPreferences.DEFAULT_GEMINI_MODEL,
+    val autoProofreadVoice: Boolean = true,
     val sandboxText: String = "",
     val phoneticInput: String = "ami bangla bhalobashi",
     val phoneticOutput: String = BanglaPhoneticEngine.transliterate("ami bangla bhalobashi"),
@@ -75,9 +85,16 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadInitialState(): SetupUiState {
         val sample = "ami bangla bhalobashi"
         return SetupUiState(
+            typingMode = prefs.typingMode,
             isBanglaMode = prefs.isBanglaMode,
+            spacebarSwipeAction = prefs.spacebarSwipeAction,
             portraitHeightDp = prefs.portraitHeightDp,
             landscapeHeightDp = prefs.landscapeHeightDp,
+            keyboardWidthPercent = prefs.keyboardWidthPercent,
+            keyboardAlignment = prefs.keyboardAlignment,
+            bottomOffsetDp = prefs.bottomOffsetDp,
+            keyFontScalePercent = prefs.keyFontScalePercent,
+            boldKeyLabels = prefs.boldKeyLabels,
             showNumberRow = prefs.showNumberRow,
             themeMode = prefs.themeMode,
             clipboardTtlMinutes = prefs.clipboardTtlMinutes,
@@ -86,6 +103,9 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
             whisperEndpoint = prefs.whisperEndpoint,
             whisperModel = prefs.whisperModel,
             preferBuiltInMic = prefs.preferBuiltInMic,
+            geminiApiKey = prefs.geminiApiKey,
+            geminiModel = prefs.geminiModel,
+            autoProofreadVoice = prefs.autoProofreadVoice,
             phoneticInput = sample,
             phoneticOutput = BanglaPhoneticEngine.transliterate(sample),
             phoneticSuggestions = BanglaPhoneticEngine.suggest(sample.substringAfterLast(' ')),
@@ -123,6 +143,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
                 isImeEnabled = enabled,
                 isImeSelected = selected,
                 hasMicPermission = micGranted,
+                typingMode = prefs.typingMode,
                 isBanglaMode = prefs.isBanglaMode,
             )
         }
@@ -151,14 +172,39 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setTypingMode(mode: String) {
+        prefs.typingMode = mode
+        _uiState.update {
+            it.copy(
+                typingMode = prefs.typingMode,
+                isBanglaMode = prefs.isBanglaMode,
+            )
+        }
+    }
+
     fun setBanglaMode(enabled: Boolean) {
         prefs.isBanglaMode = enabled
-        _uiState.update { it.copy(isBanglaMode = enabled) }
+        _uiState.update {
+            it.copy(
+                typingMode = prefs.typingMode,
+                isBanglaMode = prefs.isBanglaMode,
+            )
+        }
+    }
+
+    fun setSpacebarSwipeAction(action: String) {
+        prefs.spacebarSwipeAction = action
+        _uiState.update { it.copy(spacebarSwipeAction = prefs.spacebarSwipeAction) }
     }
 
     fun setShowNumberRow(show: Boolean) {
         prefs.showNumberRow = show
         _uiState.update { it.copy(showNumberRow = show) }
+    }
+
+    fun setBoldKeyLabels(bold: Boolean) {
+        prefs.boldKeyLabels = bold
+        _uiState.update { it.copy(boldKeyLabels = bold) }
     }
 
     fun setThemeMode(mode: String) {
@@ -174,6 +220,46 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
     fun setLandscapeHeight(heightDp: Int) {
         prefs.landscapeHeightDp = heightDp
         _uiState.update { it.copy(landscapeHeightDp = prefs.landscapeHeightDp) }
+    }
+
+    fun setKeyboardWidthPercent(percent: Int) {
+        prefs.keyboardWidthPercent = percent
+        _uiState.update { it.copy(keyboardWidthPercent = prefs.keyboardWidthPercent) }
+    }
+
+    fun setKeyboardAlignment(alignment: String) {
+        prefs.keyboardAlignment = alignment
+        _uiState.update { it.copy(keyboardAlignment = prefs.keyboardAlignment) }
+    }
+
+    fun setBottomOffsetDp(offsetDp: Int) {
+        prefs.bottomOffsetDp = offsetDp
+        _uiState.update { it.copy(bottomOffsetDp = prefs.bottomOffsetDp) }
+    }
+
+    fun setKeyFontScalePercent(percent: Int) {
+        prefs.keyFontScalePercent = percent
+        _uiState.update { it.copy(keyFontScalePercent = prefs.keyFontScalePercent) }
+    }
+
+    fun resetLayoutDefaults() {
+        prefs.resetLayoutDefaults()
+        _uiState.update {
+            it.copy(
+                portraitHeightDp = prefs.portraitHeightDp,
+                landscapeHeightDp = prefs.landscapeHeightDp,
+                keyboardWidthPercent = prefs.keyboardWidthPercent,
+                keyboardAlignment = prefs.keyboardAlignment,
+                bottomOffsetDp = prefs.bottomOffsetDp,
+                keyFontScalePercent = prefs.keyFontScalePercent,
+                boldKeyLabels = prefs.boldKeyLabels,
+                showNumberRow = prefs.showNumberRow,
+                themeMode = prefs.themeMode,
+                spacebarSwipeAction = prefs.spacebarSwipeAction,
+                autoProofreadVoice = prefs.autoProofreadVoice,
+                statusBanner = "Layout reset to Ridmik Charcoal defaults",
+            )
+        }
     }
 
     fun setSttProvider(provider: String) {
@@ -196,6 +282,23 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
                 whisperModel = prefs.whisperModel,
                 sttApiKey = prefs.sttApiKey,
                 statusBanner = "Whisper STT settings saved",
+            )
+        }
+    }
+
+    fun setAutoProofreadVoice(enabled: Boolean) {
+        prefs.autoProofreadVoice = enabled
+        _uiState.update { it.copy(autoProofreadVoice = enabled) }
+    }
+
+    fun saveGeminiConfig(model: String, apiKey: String) {
+        prefs.geminiModel = model
+        prefs.geminiApiKey = apiKey
+        _uiState.update {
+            it.copy(
+                geminiModel = prefs.geminiModel,
+                geminiApiKey = prefs.geminiApiKey,
+                statusBanner = "Gemini AI proofreader settings saved",
             )
         }
     }

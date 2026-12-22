@@ -256,17 +256,26 @@ private fun SetupCompanionScreen(
                             )
                             1 -> KeyboardSettingsTab(
                                 state = uiState,
-                                onSetBanglaMode = viewModel::setBanglaMode,
+                                onSetTypingMode = viewModel::setTypingMode,
+                                onSetSpacebarSwipeAction = viewModel::setSpacebarSwipeAction,
                                 onSetShowNumberRow = viewModel::setShowNumberRow,
+                                onSetBoldKeyLabels = viewModel::setBoldKeyLabels,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetPortraitHeight = viewModel::setPortraitHeight,
                                 onSetLandscapeHeight = viewModel::setLandscapeHeight,
+                                onSetKeyboardWidthPercent = viewModel::setKeyboardWidthPercent,
+                                onSetKeyboardAlignment = viewModel::setKeyboardAlignment,
+                                onSetBottomOffsetDp = viewModel::setBottomOffsetDp,
+                                onSetKeyFontScalePercent = viewModel::setKeyFontScalePercent,
+                                onResetDefaults = viewModel::resetLayoutDefaults,
                             )
                             2 -> VoiceSettingsTab(
                                 state = uiState,
                                 onSetSttProvider = viewModel::setSttProvider,
                                 onSetPreferBuiltInMic = viewModel::setPreferBuiltInMic,
                                 onSaveWhisperConfig = viewModel::saveWhisperConfig,
+                                onSetAutoProofreadVoice = viewModel::setAutoProofreadVoice,
+                                onSaveGeminiConfig = viewModel::saveGeminiConfig,
                             )
                             3 -> ClipboardVaultTab(
                                 state = uiState,

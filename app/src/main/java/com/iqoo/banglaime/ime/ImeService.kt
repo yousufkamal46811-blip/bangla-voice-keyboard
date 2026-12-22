@@ -2,6 +2,7 @@ package com.iqoo.banglaime.ime
 
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -18,46 +19,49 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
+import androidx.annotation.DrawableRes
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.example.R
 import com.iqoo.banglaime.clipboard.ClipboardCleanupWorker
 import com.iqoo.banglaime.clipboard.ClipboardDao
 import com.iqoo.banglaime.clipboard.ClipboardDatabase
 import com.iqoo.banglaime.clipboard.ClipboardItem
 import com.iqoo.banglaime.phonetic.BanglaPhoneticEngine
 import com.iqoo.banglaime.prefs.KeyboardPreferences
+import com.iqoo.banglaime.ui.EmojiPanelListener
+import com.iqoo.banglaime.ui.EmojiPanelView
 import com.iqoo.banglaime.ui.PermissionGateActivity
+import com.iqoo.banglaime.ui.ResizePanelListener
+import com.iqoo.banglaime.ui.ResizePanelView
 import com.iqoo.banglaime.ui.SetupActivity
+import com.iqoo.banglaime.ui.TextEditPadListener
+import com.iqoo.banglaime.ui.TextEditPadView
 import com.iqoo.banglaime.ui.VoiceWaveformView
+import com.iqoo.banglaime.voice.GeminiProofreader
 import com.iqoo.banglaime.voice.VoiceTypingController
-import java.util.Locale
-import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class ImeService : InputMethodService() {
 
-    private enum class PanelMode { KEYS, CLIPBOARD, INLINE_SETTINGS }
-    private enum class KeyLayer { LETTERS, SYMBOLS_1, SYMBOLS_2 }
+    private enum class PanelMode { KEYS, CLIPBOARD, RESIZE, TEXT_EDIT, EMOJI }
 
     private lateinit var prefs: KeyboardPreferences
     private lateinit var clipboardDao: ClipboardDao
@@ -73,30 +77,49 @@ class ImeService : InputMethodService() {
     private var isCapsLocked = false
     private var lastShiftTapMs = 0L
     private var pendingForceFallback = false
+    private var navBottomInsetPx = 0
 
     private val composingRaw = StringBuilder()
     private var clipItems: List<ClipboardItem> = emptyList()
     private var voiceState = VoiceTypingController.VoiceUiState()
-    private var showVoiceBar = false
-    private var backspaceJob: Job? = null
+    private var showVoiceStrip = false
+    private var transientStatus: String? = null
+    private var proofreadJob: Job? = null
 
-    private var rootLayout: LinearLayout? = null
-    private var topToolbar: LinearLayout? = null
-    private var clipCounterBtn: TextView? = null
-    private var langChipBtn: TextView? = null
-    private var settingsToggleBtn: TextView? = null
-    private var composingBar: HorizontalScrollView? = null
-    private var composingRow: LinearLayout? = null
-    private var voiceDiagBar: LinearLayout? = null
+    private var outerRoot: FrameLayout? = null
+    private var keyboardFrame: LinearLayout? = null
+    private var topBarHost: FrameLayout? = null
+    private var normalTopBar: LinearLayout? = null
+    private var voiceTopBar: LinearLayout? = null
+    private var textEditBtn: ImageView? = null
+    private var langModeChip: TextView? = null
+    private var centerStripRow: LinearLayout? = null
+    private var clipCountText: TextView? = null
+    private var clipIconView: ImageView? = null
+    private var resizeIconView: ImageView? = null
+    private var micIconView: ImageView? = null
+
     private var voiceEngineBadge: TextView? = null
     private var voiceWaveform: VoiceWaveformView? = null
-    private var voiceDiagStatus: TextView? = null
-    private var voiceDiagLangChip: TextView? = null
+    private var voiceStatusText: TextView? = null
+    private var voiceLocaleChip: TextView? = null
     private var bodyHost: FrameLayout? = null
     private var clipboardAdapter: ClipboardAdapter? = null
 
     private var clipboardManager: ClipboardManager? = null
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { capturePrimaryClip() }
+
+    private val clearTransientStatusRunnable = Runnable {
+        transientStatus = null
+        refreshCenterStrip()
+    }
+
+    private val hideVoiceStripRunnable = Runnable {
+        if (!voiceState.isListening && !voiceState.isProcessing) {
+            showVoiceStrip = false
+            updateTopBarMode()
+        }
+    }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         mainHandler.post {
@@ -112,10 +135,10 @@ class ImeService : InputMethodService() {
             val fallback = pendingForceFallback
             pendingForceFallback = false
             if (granted) {
-                showVoiceBar = true
+                showVoiceStrip = true
                 voiceController.toggleListening(forceFallback = fallback)
             } else {
-                voiceController.stopAll(if (prefs.isBanglaMode) "মাইক অনুমতি নেই" else "Mic denied")
+                showTransientMessage(if (prefs.isBanglaMode) "মাইক অনুমতি নেই" else "Mic permission denied", 2000L)
             }
         }
     }
@@ -135,7 +158,7 @@ class ImeService : InputMethodService() {
                 commitPendingComposing()
                 currentInputConnection?.commitText(text, 1)
             },
-            onUiStateChanged = { state -> renderVoiceDiagnostic(state) },
+            onUiStateChanged = { state -> renderVoiceState(state) },
         )
 
         prefs.registerListener(prefsListener)
@@ -152,7 +175,7 @@ class ImeService : InputMethodService() {
         serviceScope.launch {
             clipboardDao.observeAll().collectLatest { items ->
                 clipItems = items
-                updateClipboardCounterLabel()
+                clipCountText?.text = items.size.toString()
                 clipboardAdapter?.submitList(items, prefs.clipboardTtlMinutes)
             }
         }
@@ -160,38 +183,45 @@ class ImeService : InputMethodService() {
 
     override fun onCreateInputView(): View {
         theme = KeyboardThemeSpec.resolve(this, prefs.themeMode)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+
+        val outer = FrameLayout(this).apply {
             setBackgroundColor(theme.background)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
-        rootLayout = root
+        outerRoot = outer
 
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bottomInset = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            v.setPadding(0, 0, 0, bottomInset)
+        val frame = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(theme.background)
+        }
+        keyboardFrame = frame
+        outer.addView(frame)
+
+        ViewCompat.setOnApplyWindowInsetsListener(outer) { _, insets ->
+            navBottomInsetPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            applyKeyboardFrameGeometry()
             insets
         }
 
-        root.addView(buildTopToolbar())
-        root.addView(buildComposingBar())
-        root.addView(buildVoiceDiagnosticBar())
+        frame.addView(buildSingleTopBar())
 
         val host = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 resolveBodyHeightPx(),
             )
         }
         bodyHost = host
-        root.addView(host)
+        frame.addView(host)
 
+        applyKeyboardFrameGeometry()
         renderBodyPanel()
-        updateTopStripVisibility()
-        return root
+        refreshCenterStrip()
+        updateTopBarMode()
+        return outer
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -200,17 +230,21 @@ class ImeService : InputMethodService() {
         composingRaw.setLength(0)
         panelMode = PanelMode.KEYS
         keyLayer = KeyLayer.LETTERS
+        showVoiceStrip = false
+        transientStatus = null
         refreshFullUi()
         capturePrimaryClip()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         commitPendingComposing()
-        backspaceJob?.cancel()
+        proofreadJob?.cancel()
+        mainHandler.removeCallbacks(hideVoiceStripRunnable)
+        mainHandler.removeCallbacks(clearTransientStatusRunnable)
         if (voiceController.isActiveSession) {
             voiceController.stopAll()
         }
-        showVoiceBar = false
+        showVoiceStrip = false
         super.onFinishInputView(finishingInput)
     }
 
@@ -221,7 +255,7 @@ class ImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
-        backspaceJob?.cancel()
+        proofreadJob?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(micPermissionReceiver) }
         clipboardManager?.removePrimaryClipChangedListener(clipListener)
@@ -231,116 +265,166 @@ class ImeService : InputMethodService() {
         super.onDestroy()
     }
 
-    private fun buildTopToolbar(): View {
+    // --- Single Sleek 42dp Top Bar ---
+
+    private fun buildSingleTopBar(): View {
+        val host = FrameLayout(this).apply {
+            setBackgroundColor(theme.toolbarBackground)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42))
+        }
+        topBarHost = host
+
+        host.addView(buildNormalTopBar())
+        host.addView(buildVoiceTopBar())
+        return host
+    }
+
+    private fun buildNormalTopBar(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(theme.toolbarBackground)
-            setPadding(dp(6), dp(4), dp(6), dp(4))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46))
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         }
-        topToolbar = bar
+        normalTopBar = bar
 
-        val langBtn = createPillButton(if (prefs.isBanglaMode) "বাংলা" else "ENG", accent = true).apply {
+        // Left: Circular T Text-Edit icon
+        val tBtn = createToolbarIconButton(R.drawable.ic_kb_text_edit, "Text editing pad") {
+            panelMode = if (panelMode == PanelMode.TEXT_EDIT) PanelMode.KEYS else PanelMode.TEXT_EDIT
+            renderBodyPanel()
+            updateToolbarTints()
+        }
+        textEditBtn = tBtn
+        bar.addView(tBtn)
+
+        // Compact 3-mode language cycle chip (অভ্র / বাংলা / ENG)
+        val modeChip = TextView(this).apply {
+            text = KeyboardLayouts.shortModeBadge(prefs.typingMode)
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply {
+                marginEnd = dp(4)
+            }
             setOnClickListener {
                 tapHaptic(this)
-                toggleLanguage()
+                cycleTypingMode(forward = true)
             }
         }
-        langChipBtn = langBtn
-        bar.addView(langBtn)
+        langModeChip = modeChip
+        bar.addView(modeChip)
 
-        val clipBtn = createPillButton("📋 ${clipItems.size}", accent = false).apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+        // Center: Live suggestions + "✨ বানান" AI Fix chip (or transient status)
+        val centerScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        }
+        val stripRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(4), 0)
+        }
+        centerScroll.addView(stripRow)
+        centerStripRow = stripRow
+        bar.addView(centerScroll)
+
+        // Right: Clipboard counter vector icon
+        val clipGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(5), 0, dp(5), 0)
+            contentDescription = "Clipboard history"
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36))
+            background = theme.keyDrawable(dp(18).toFloat(), Color.TRANSPARENT)
             setOnClickListener {
                 tapHaptic(this)
                 panelMode = if (panelMode == PanelMode.CLIPBOARD) PanelMode.KEYS else PanelMode.CLIPBOARD
                 renderBodyPanel()
+                updateToolbarTints()
             }
         }
-        clipCounterBtn = clipBtn
-        bar.addView(clipBtn)
+        val cIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_kb_clipboard)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(19), dp(19))
+        }
+        val cCount = TextView(this).apply {
+            text = clipItems.size.toString()
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(2), 0, 0, 0)
+        }
+        clipIconView = cIcon
+        clipCountText = cCount
+        clipGroup.addView(cIcon)
+        clipGroup.addView(cCount)
+        bar.addView(clipGroup)
 
-        bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        // Right: Resize/Settings vector icon
+        val rBtn = createToolbarIconButton(R.drawable.ic_kb_resize, "Size and settings") {
+            panelMode = if (panelMode == PanelMode.RESIZE) PanelMode.KEYS else PanelMode.RESIZE
+            renderBodyPanel()
+            updateToolbarTints()
+        }
+        resizeIconView = rBtn
+        bar.addView(rBtn)
 
-        val micBtn = createPillButton("🎙", accent = false, minWidthDp = 48).apply {
-            contentDescription = "Voice typing (tap primary, long-press fallback)"
-            setOnClickListener {
-                tapHaptic(this)
-                pendingForceFallback = false
-                showVoiceBar = true
-                voiceController.toggleListening(forceFallback = false)
-                updateTopStripVisibility()
-            }
+        // Right: Mic vector icon (tap = Primary+Watchdog / Whisper, long-press = direct AudioRecord Whisper)
+        val mBtn = createToolbarIconButton(R.drawable.ic_kb_mic, "Voice typing") {
+            pendingForceFallback = false
+            showVoiceStrip = true
+            mainHandler.removeCallbacks(hideVoiceStripRunnable)
+            voiceController.toggleListening(forceFallback = false)
+            updateTopBarMode()
+        }.apply {
             setOnLongClickListener {
                 tapHaptic(this)
                 pendingForceFallback = true
-                showVoiceBar = true
+                showVoiceStrip = true
+                mainHandler.removeCallbacks(hideVoiceStripRunnable)
                 voiceController.toggleListening(forceFallback = true)
-                updateTopStripVisibility()
+                updateTopBarMode()
                 true
             }
         }
-        bar.addView(micBtn)
+        micIconView = mBtn
+        bar.addView(mBtn)
 
-        val inlineSettingsBtn = createPillButton("🎛", accent = false, minWidthDp = 48).apply {
-            contentDescription = "Inline theme and height settings"
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
-            setOnClickListener {
-                tapHaptic(this)
-                panelMode = if (panelMode == PanelMode.INLINE_SETTINGS) PanelMode.KEYS else PanelMode.INLINE_SETTINGS
-                renderBodyPanel()
-            }
-        }
-        settingsToggleBtn = inlineSettingsBtn
-        bar.addView(inlineSettingsBtn)
-
+        updateToolbarTints()
         return bar
     }
 
-    private fun buildComposingBar(): View {
-        val scroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            visibility = View.GONE
-            setBackgroundColor(theme.toolbarBackground)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42))
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-        }
-        scroll.addView(row)
-        composingBar = scroll
-        composingRow = row
-        return scroll
-    }
-
-    private fun buildVoiceDiagnosticBar(): View {
+    private fun buildVoiceTopBar(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setBackgroundColor(theme.toolbarBackground)
-            setPadding(dp(8), dp(4), dp(6), dp(4))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
+            setPadding(dp(6), 0, dp(4), 0)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         }
-        voiceDiagBar = bar
+        voiceTopBar = bar
 
         val badge = TextView(this).apply {
-            text = "PRIMARY"
+            text = "VOICE"
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(theme.keyActionText)
-            setPadding(dp(7), dp(3), dp(7), dp(3))
-            background = theme.keyDrawable(dp(10).toFloat(), theme.accentPrimary)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            background = theme.keyDrawable(dp(8).toFloat(), theme.accentPrimary)
         }
         voiceEngineBadge = badge
         bar.addView(badge)
 
         val wave = VoiceWaveformView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(74), dp(30)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(26)).apply {
                 marginStart = dp(6)
                 marginEnd = dp(6)
             }
@@ -348,612 +432,525 @@ class ImeService : InputMethodService() {
         voiceWaveform = wave
         bar.addView(wave)
 
-        val statusTv = TextView(this).apply {
-            text = "বন্ধ • 0.0 dB"
+        val status = TextView(this).apply {
+            text = "শুনছি..."
             setTextColor(theme.keyText)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        voiceDiagStatus = statusTv
-        bar.addView(statusTv)
+        voiceStatusText = status
+        bar.addView(status)
 
-        val localeChip = createPillButton(voiceController.currentLocale(), accent = false, minWidthDp = 50).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
+        val localeChip = TextView(this).apply {
+            text = voiceController.currentLocale()
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(theme.keyText)
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            background = theme.keyDrawable(dp(10).toFloat(), theme.keyBackground)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)).apply {
+                marginStart = dp(4)
+            }
             setOnClickListener {
                 tapHaptic(this)
                 voiceController.switchLanguageAndRestart()
-                langChipBtn?.text = if (prefs.isBanglaMode) "বাংলা" else "ENG"
+                langModeChip?.text = KeyboardLayouts.shortModeBadge(prefs.typingMode)
             }
         }
-        voiceDiagLangChip = localeChip
+        voiceLocaleChip = localeChip
         bar.addView(localeChip)
 
-        val closeBtn = createPillButton("✕", accent = false, minWidthDp = 40).apply {
-            contentDescription = "Close voice diagnostic bar"
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
-            setOnClickListener {
-                tapHaptic(this)
-                voiceController.stopAll()
-                showVoiceBar = false
-                updateTopStripVisibility()
-            }
+        val closeBtn = createToolbarIconButton(R.drawable.ic_kb_close, "Stop voice") {
+            mainHandler.removeCallbacks(hideVoiceStripRunnable)
+            voiceController.stopAll()
+            showVoiceStrip = false
+            updateTopBarMode()
         }
         bar.addView(closeBtn)
 
         return bar
     }
 
-    private fun refreshFullUi() {
-        val root = rootLayout ?: return
-        root.setBackgroundColor(theme.background)
-        topToolbar?.setBackgroundColor(theme.toolbarBackground)
-        composingBar?.setBackgroundColor(theme.toolbarBackground)
-        voiceDiagBar?.setBackgroundColor(theme.toolbarBackground)
-        langChipBtn?.text = if (prefs.isBanglaMode) "বাংলা" else "ENG"
-        voiceDiagLangChip?.text = voiceController.currentLocale()
-        updateClipboardCounterLabel()
-        bodyHost?.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            resolveBodyHeightPx(),
+    private fun createToolbarIconButton(
+        @DrawableRes iconRes: Int,
+        desc: String,
+        onClick: () -> Unit,
+    ): ImageView = ImageView(this).apply {
+        setImageResource(iconRes)
+        setColorFilter(theme.keyText)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        contentDescription = desc
+        setPadding(dp(7), dp(7), dp(7), dp(7))
+        background = theme.keyDrawable(dp(18).toFloat(), Color.TRANSPARENT)
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+        setOnClickListener {
+            tapHaptic(this)
+            onClick()
+        }
+    }
+
+    private fun updateToolbarTints() {
+        textEditBtn?.setColorFilter(if (panelMode == PanelMode.TEXT_EDIT) theme.accentPrimary else theme.keyText)
+        clipIconView?.setColorFilter(if (panelMode == PanelMode.CLIPBOARD) theme.accentPrimary else theme.keyText)
+        clipCountText?.setTextColor(if (panelMode == PanelMode.CLIPBOARD) theme.accentPrimary else theme.keyHintText)
+        resizeIconView?.setColorFilter(if (panelMode == PanelMode.RESIZE) theme.accentPrimary else theme.keyText)
+        micIconView?.setColorFilter(if (voiceState.isListening) theme.accentPrimary else theme.keyText)
+        langModeChip?.apply {
+            text = KeyboardLayouts.shortModeBadge(prefs.typingMode)
+            setTextColor(theme.keyActionText)
+            background = theme.keyDrawable(dp(14).toFloat(), theme.accentPrimary)
+        }
+    }
+
+    private fun updateTopBarMode() {
+        val showVoice = showVoiceStrip || voiceState.isListening || voiceState.isProcessing
+        voiceTopBar?.visibility = if (showVoice) View.VISIBLE else View.GONE
+        normalTopBar?.visibility = if (showVoice) View.GONE else View.VISIBLE
+        if (!showVoice) {
+            refreshCenterStrip()
+        }
+    }
+
+    private fun refreshCenterStrip() {
+        val row = centerStripRow ?: return
+        row.removeAllViews()
+
+        val status = transientStatus
+        if (!status.isNullOrBlank()) {
+            row.addView(
+                TextView(this).apply {
+                    text = status
+                    setTextColor(theme.accentPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(4), 0, dp(4), 0)
+                },
+            )
+            return
+        }
+
+        if (prefs.typingMode == KeyboardPreferences.MODE_AVRO && composingRaw.isNotEmpty()) {
+            val suggestions = BanglaPhoneticEngine.suggest(composingRaw.toString())
+            suggestions.forEachIndexed { idx, candidate ->
+                row.addView(
+                    TextView(this).apply {
+                        text = candidate
+                        gravity = Gravity.CENTER
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        typeface = if (idx == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                        setTextColor(if (idx == 0) theme.keyActionText else theme.keyText)
+                        setPadding(dp(10), dp(3), dp(10), dp(3))
+                        background = theme.keyDrawable(
+                            dp(14).toFloat(),
+                            if (idx == 0) theme.accentPrimary else theme.keyBackground,
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            dp(28),
+                        ).apply { marginEnd = dp(5) }
+                        setOnClickListener {
+                            tapHaptic(this)
+                            currentInputConnection?.commitText("$candidate ", 1)
+                            composingRaw.setLength(0)
+                            refreshCenterStrip()
+                        }
+                    },
+                )
+            }
+            return
+        }
+
+        // Default sleek "✨ বানান" AI Proofread chip
+        val aiChip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(9), dp(3), dp(10), dp(3))
+            background = theme.keyDrawable(dp(14).toFloat(), theme.keyBackground, strokePx = dp(1))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28))
+            setOnClickListener {
+                tapHaptic(this)
+                triggerManualAiProofread()
+            }
+        }
+        aiChip.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_kb_sparkle)
+                setColorFilter(theme.accentPrimary)
+                layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(4) }
+            },
         )
-        renderBodyPanel()
-        updateTopStripVisibility()
+        aiChip.addView(
+            TextView(this).apply {
+                text = "বানান"
+                setTextColor(theme.keyText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.DEFAULT_BOLD
+            },
+        )
+        row.addView(aiChip)
     }
 
-    private fun updateTopStripVisibility() {
-        val voiceRunning = showVoiceBar || voiceState.isListening || voiceState.isProcessing
-        val hasComposing = prefs.isBanglaMode && composingRaw.isNotEmpty()
-        voiceDiagBar?.visibility = if (voiceRunning) View.VISIBLE else View.GONE
-        composingBar?.visibility = if (!voiceRunning && hasComposing) View.VISIBLE else View.GONE
-        if (!voiceRunning && hasComposing) {
-            renderComposingCandidates()
-        }
+    private fun showTransientMessage(message: String, durationMs: Long = 1600L) {
+        transientStatus = message
+        mainHandler.removeCallbacks(clearTransientStatusRunnable)
+        refreshCenterStrip()
+        mainHandler.postDelayed(clearTransientStatusRunnable, durationMs)
     }
 
-    private fun renderVoiceDiagnostic(state: VoiceTypingController.VoiceUiState) {
+    // --- Voice UI State with 1.2s Auto-Return ---
+
+    private fun renderVoiceState(state: VoiceTypingController.VoiceUiState) {
         voiceState = state
+        mainHandler.removeCallbacks(hideVoiceStripRunnable)
+
         if (state.isListening || state.isProcessing || state.errorMessage != null) {
-            showVoiceBar = true
+            showVoiceStrip = true
         }
+
         val isFallback = state.engine == VoiceTypingController.EngineType.WHISPER_FALLBACK || state.isFallback
         voiceEngineBadge?.apply {
-            text = if (isFallback) "FALLBACK PCM" else "PRIMARY"
+            text = if (isFallback) "WHISPER" else "VOICE"
             background = theme.keyDrawable(
-                dp(10).toFloat(),
+                dp(8).toFloat(),
                 if (isFallback) theme.accentFallback else theme.accentPrimary,
             )
         }
-        voiceDiagLangChip?.text = state.localeTag
-        val dbLabel = String.format(Locale.US, "%.1f dB", state.rmsDb)
-        val msg = state.partialText.ifBlank { state.statusText }
-        voiceDiagStatus?.text = "$msg • $dbLabel"
+        voiceLocaleChip?.text = state.localeTag
+        voiceStatusText?.text = state.partialText.ifBlank { state.statusText }
         if (state.isListening) {
             voiceWaveform?.pushRmsLevel(state.rmsDb, isFallback)
         } else {
             voiceWaveform?.reset()
         }
-        updateTopStripVisibility()
+
+        updateTopBarMode()
+        updateToolbarTints()
+
+        // Auto-return to normal sleek toolbar 1.2s after voice completion/idle
+        if (!state.isListening && !state.isProcessing && showVoiceStrip) {
+            val delayMs = if (state.errorMessage != null) 2200L else 1200L
+            mainHandler.postDelayed(hideVoiceStripRunnable, delayMs)
+        }
     }
 
-    private fun renderComposingCandidates() {
-        val row = composingRow ?: return
-        row.removeAllViews()
-        val suggestions = BanglaPhoneticEngine.suggest(composingRaw.toString())
-        suggestions.forEachIndexed { idx, candidate ->
-            val chip = createPillButton(candidate, accent = idx == 0, minWidthDp = 48).apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
-                setOnClickListener {
-                    tapHaptic(this)
-                    currentInputConnection?.commitText("$candidate ", 1)
-                    composingRaw.setLength(0)
-                    updateTopStripVisibility()
-                }
-            }
-            row.addView(chip)
+    // --- Manual Typed-Text Gemini AI Proofread ("✨ বানান") ---
+
+    private fun triggerManualAiProofread() {
+        commitPendingComposing()
+        val ic = currentInputConnection ?: return
+
+        if (prefs.geminiApiKey.isBlank()) {
+            showTransientMessage("Setup-এ Gemini API Key দিন", 2200L)
+            return
         }
+
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
+        val replaceSelection = selected.isNotBlank()
+        val targetText: String
+        val replaceCountBeforeCursor: Int
+
+        if (replaceSelection) {
+            targetText = selected
+            replaceCountBeforeCursor = 0
+        } else {
+            val before = ic.getTextBeforeCursor(300, 0)?.toString().orEmpty()
+            val paragraph = before.substringAfterLast('\n')
+            if (paragraph.isBlank()) {
+                showTransientMessage("ঠিক করার টেক্সট নেই", 1400L)
+                return
+            }
+            targetText = paragraph
+            replaceCountBeforeCursor = paragraph.length
+        }
+
+        proofreadJob?.cancel()
+        transientStatus = "✨ AI বানান ঠিক করছে..."
+        mainHandler.removeCallbacks(clearTransientStatusRunnable)
+        refreshCenterStrip()
+
+        proofreadJob = serviceScope.launch {
+            val result = GeminiProofreader.proofread(targetText, prefs)
+            val corrected = result.getOrNull()?.takeIf { it.isNotBlank() }
+            if (corrected != null) {
+                val activeIc = currentInputConnection
+                if (activeIc != null) {
+                    activeIc.beginBatchEdit()
+                    if (replaceSelection) {
+                        activeIc.commitText(corrected, 1)
+                    } else {
+                        val leadingSpaces = targetText.takeWhile { it == ' ' }
+                        val trailingSpace = if (targetText.endsWith(" ")) " " else ""
+                        activeIc.deleteSurroundingText(replaceCountBeforeCursor, 0)
+                        activeIc.commitText("$leadingSpaces$corrected$trailingSpace", 1)
+                    }
+                    activeIc.endBatchEdit()
+                }
+                showTransientMessage("✨ বানান ঠিক হয়েছে", 1400L)
+            } else {
+                showTransientMessage("AI সংযোগ ব্যর্থ", 1800L)
+            }
+        }
+    }
+
+    // --- Geometry (Width, Horizontal Alignment, Bottom Offset, Height) ---
+
+    private fun applyKeyboardFrameGeometry() {
+        val outer = outerRoot ?: return
+        val frame = keyboardFrame ?: return
+
+        val screenWidth = resources.displayMetrics.widthPixels
+        val widthPct = prefs.keyboardWidthPercent.coerceIn(
+            KeyboardPreferences.MIN_WIDTH_PERCENT,
+            KeyboardPreferences.MAX_WIDTH_PERCENT,
+        )
+        val targetWidth = if (widthPct >= 100) {
+            FrameLayout.LayoutParams.MATCH_PARENT
+        } else {
+            (screenWidth * widthPct / 100)
+        }
+
+        val gravity = when (prefs.keyboardAlignment) {
+            KeyboardPreferences.ALIGN_LEFT -> Gravity.START
+            KeyboardPreferences.ALIGN_RIGHT -> Gravity.END
+            else -> Gravity.CENTER_HORIZONTAL
+        }
+
+        frame.layoutParams = FrameLayout.LayoutParams(
+            targetWidth,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            gravity,
+        )
+        outer.setPadding(0, 0, 0, navBottomInsetPx + dp(prefs.bottomOffsetDp))
+        bodyHost?.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            resolveBodyHeightPx(),
+        )
+    }
+
+    private fun refreshFullUi() {
+        outerRoot?.setBackgroundColor(theme.background)
+        keyboardFrame?.setBackgroundColor(theme.background)
+        topBarHost?.setBackgroundColor(theme.toolbarBackground)
+        applyKeyboardFrameGeometry()
+        updateToolbarTints()
+        renderBodyPanel()
+        updateTopBarMode()
     }
 
     private fun renderBodyPanel() {
         val host = bodyHost ?: return
         host.removeAllViews()
         clipboardAdapter = null
-        when (panelMode) {
-            PanelMode.KEYS -> host.addView(buildKeysPanel())
-            PanelMode.CLIPBOARD -> host.addView(buildClipboardPanel())
-            PanelMode.INLINE_SETTINGS -> host.addView(buildInlineSettingsPanel())
-        }
-    }
 
-    private fun buildKeysPanel(): View {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(6))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            )
-        }
+        val view: View = when (panelMode) {
+            PanelMode.KEYS -> buildKeysGridView()
+            PanelMode.CLIPBOARD -> buildClipboardPanel()
+            PanelMode.RESIZE -> ResizePanelView(
+                context = this,
+                prefs = prefs,
+                theme = theme,
+                listener = object : ResizePanelListener {
+                    override fun onLayoutConfigChanged() {
+                        applyKeyboardFrameGeometry()
+                    }
 
-        if (prefs.showNumberRow) {
-            val nums = if (prefs.isBanglaMode) KeyboardLayouts.NUMBER_ROW_BN else KeyboardLayouts.NUMBER_ROW_EN
-            container.addView(buildKeyRow(nums, weight = 0.85f, directSymbol = true, textSp = 15f))
-        }
+                    override fun onThemeChanged(mode: String) {
+                        theme = KeyboardThemeSpec.resolve(this@ImeService, mode)
+                        refreshFullUi()
+                    }
 
-        when (keyLayer) {
-            KeyLayer.LETTERS -> {
-                val upper = isShifted || isCapsLocked
-                container.addView(buildKeyRow(KeyboardLayouts.QWERTY_ROW_1.map { if (upper) it.uppercase() else it }, 1f))
-                container.addView(buildKeyRow(KeyboardLayouts.QWERTY_ROW_2.map { if (upper) it.uppercase() else it }, 1f, insetDp = 14))
-                container.addView(buildThirdRow(KeyboardLayouts.QWERTY_ROW_3.map { if (upper) it.uppercase() else it }, symbols = false))
-            }
-            KeyLayer.SYMBOLS_1 -> {
-                container.addView(buildKeyRow(KeyboardLayouts.SYMBOLS_1_ROW_1, 1f, directSymbol = true))
-                container.addView(buildKeyRow(KeyboardLayouts.SYMBOLS_1_ROW_2, 1f, insetDp = 10, directSymbol = true))
-                container.addView(buildThirdRow(KeyboardLayouts.SYMBOLS_1_ROW_3, symbols = true, symToggle = "=\\<"))
-            }
-            KeyLayer.SYMBOLS_2 -> {
-                container.addView(buildKeyRow(KeyboardLayouts.SYMBOLS_2_ROW_1, 1f, directSymbol = true))
-                container.addView(buildKeyRow(KeyboardLayouts.SYMBOLS_2_ROW_2, 1f, insetDp = 10, directSymbol = true))
-                container.addView(buildThirdRow(KeyboardLayouts.SYMBOLS_2_ROW_3, symbols = true, symToggle = "?123"))
-            }
-        }
+                    override fun onOpenFullSetup() {
+                        startActivity(
+                            Intent(this@ImeService, SetupActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
 
-        container.addView(buildBottomRow())
-        return container
-    }
+                    override fun onResetDefaults() {
+                        theme = KeyboardThemeSpec.resolve(this@ImeService, prefs.themeMode)
+                        refreshFullUi()
+                    }
 
-    private fun buildKeyRow(
-        keys: List<String>,
-        weight: Float,
-        insetDp: Int = 0,
-        directSymbol: Boolean = false,
-        textSp: Float = 17f,
-    ): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        setPadding(dp(insetDp), 0, dp(insetDp), 0)
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, weight)
-        keys.forEach { label ->
-            val hint = if (prefs.isBanglaMode && !directSymbol && keyLayer == KeyLayer.LETTERS) {
-                KeyboardLayouts.BANGLA_KEY_HINTS[label]
-            } else {
-                null
-            }
-            addView(createKeyCap(label, hint, 1f, theme.keyBackground, theme.keyText, textSp) {
-                onKeyChar(label, directSymbol)
-            })
-        }
-    }
-
-    private fun buildThirdRow(keys: List<String>, symbols: Boolean, symToggle: String = "⇧"): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-
-            if (symbols) {
-                addView(createKeyCap(symToggle, null, 1.45f, theme.keySpecialBackground, theme.keyText, 14f) {
-                    keyLayer = if (keyLayer == KeyLayer.SYMBOLS_1) KeyLayer.SYMBOLS_2 else KeyLayer.SYMBOLS_1
-                    renderBodyPanel()
-                })
-            } else {
-                val shiftIcon = when {
-                    isCapsLocked -> "⇪"
-                    isShifted -> "⬆"
-                    else -> "⇧"
-                }
-                val activeShift = isShifted || isCapsLocked
-                addView(
-                    createKeyCap(
-                        shiftIcon,
-                        null,
-                        1.45f,
-                        if (activeShift) theme.accentPrimary else theme.keySpecialBackground,
-                        if (activeShift) theme.keyActionText else theme.keyText,
-                        18f,
-                    ) {
-                        val now = System.currentTimeMillis()
-                        if (isShifted && now - lastShiftTapMs < 380L) {
-                            isCapsLocked = true
-                            isShifted = true
-                        } else if (isCapsLocked) {
-                            isCapsLocked = false
-                            isShifted = false
-                        } else {
-                            isShifted = !isShifted
-                        }
-                        lastShiftTapMs = now
+                    override fun onClose() {
+                        panelMode = PanelMode.KEYS
+                        updateToolbarTints()
                         renderBodyPanel()
-                    },
-                )
-            }
+                    }
+                },
+            )
+            PanelMode.TEXT_EDIT -> TextEditPadView(
+                context = this,
+                theme = theme,
+                scope = serviceScope,
+                listener = object : TextEditPadListener {
+                    override fun onMoveCursor(keyCode: Int, selecting: Boolean) {
+                        commitPendingComposing()
+                        sendCursorKey(keyCode, selecting)
+                    }
 
-            keys.forEach { label ->
-                val hint = if (!symbols && prefs.isBanglaMode) KeyboardLayouts.BANGLA_KEY_HINTS[label] else null
-                addView(createKeyCap(label, hint, 1f, theme.keyBackground, theme.keyText, 17f) {
-                    onKeyChar(label, symbols)
-                })
-            }
+                    override fun onSelectAll() = performEditAction(KeyAction.EDIT_SELECT_ALL)
+                    override fun onCopy() = performEditAction(KeyAction.EDIT_COPY)
+                    override fun onCut() = performEditAction(KeyAction.EDIT_CUT)
+                    override fun onPaste() = performEditAction(KeyAction.EDIT_PASTE)
+                    override fun onMoveHome(selecting: Boolean) {
+                        commitPendingComposing()
+                        sendCursorKey(KeyEvent.KEYCODE_MOVE_HOME, selecting)
+                    }
 
-            addView(createBackspaceKey(1.45f))
+                    override fun onMoveEnd(selecting: Boolean) {
+                        commitPendingComposing()
+                        sendCursorKey(KeyEvent.KEYCODE_MOVE_END, selecting)
+                    }
+
+                    override fun onBackspace() = performBackspace()
+                    override fun onClose() {
+                        panelMode = PanelMode.KEYS
+                        updateToolbarTints()
+                        renderBodyPanel()
+                    }
+                },
+            )
+            PanelMode.EMOJI -> EmojiPanelView(
+                context = this,
+                prefs = prefs,
+                theme = theme,
+                scope = serviceScope,
+                listener = object : EmojiPanelListener {
+                    override fun onEmojiSelected(emoji: String) {
+                        commitPendingComposing()
+                        currentInputConnection?.commitText(emoji, 1)
+                    }
+
+                    override fun onBackspace() = performBackspace()
+                    override fun onClose() {
+                        panelMode = PanelMode.KEYS
+                        updateToolbarTints()
+                        renderBodyPanel()
+                    }
+                },
+            )
         }
-
-    private fun buildBottomRow(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.05f)
-
-        val symBtnText = if (keyLayer == KeyLayer.LETTERS) {
-            if (prefs.isBanglaMode) "?১২৩" else "?123"
-        } else {
-            if (prefs.isBanglaMode) "কখগ" else "ABC"
-        }
-        addView(createKeyCap(symBtnText, null, 1.45f, theme.keySpecialBackground, theme.keyText, 14f) {
-            keyLayer = if (keyLayer == KeyLayer.LETTERS) KeyLayer.SYMBOLS_1 else KeyLayer.LETTERS
-            renderBodyPanel()
-        })
-
-        addView(createKeyCap(",", null, 1f, theme.keySpecialBackground, theme.keyText, 18f) {
-            commitPendingComposing()
-            currentInputConnection?.commitText(",", 1)
-        })
-
-        addView(createSpacebarWithCursorSlide(4.3f))
-
-        val dot = if (prefs.isBanglaMode && keyLayer == KeyLayer.LETTERS) "।" else "."
-        addView(createKeyCap(dot, null, 1f, theme.keySpecialBackground, theme.keyText, 18f) {
-            commitPendingComposing()
-            currentInputConnection?.commitText(dot, 1)
-        })
-
-        addView(createKeyCap(resolveActionLabel(), null, 1.65f, theme.keyActionBackground, theme.keyActionText, 16f, bold = true) {
-            performEditorActionOrEnter()
-        })
+        host.addView(view)
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun createBackspaceKey(weight: Float): View = TextView(this).apply {
-        text = "⌫"
-        gravity = Gravity.CENTER
-        setTextColor(theme.keyText)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        background = theme.keyDrawable(dp(8).toFloat(), theme.keySpecialBackground)
-        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply {
-            setMargins(dp(2), dp(3), dp(2), dp(3))
-        }
-        setOnTouchListener { v, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    tapHaptic(v)
-                    performBackspace()
-                    backspaceJob?.cancel()
-                    backspaceJob = serviceScope.launch {
-                        delay(360L)
-                        while (isActive) {
-                            performBackspace()
-                            delay(60L)
-                        }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    backspaceJob?.cancel()
-                    true
-                }
-                else -> false
-            }
-        }
-    }
+    // --- Zero Dead-Zone Touch Keyboard Grid ---
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun createSpacebarWithCursorSlide(weight: Float): View {
-        val stepPx = dp(16).toFloat()
-        var downX = 0f
-        var lastAnchorX = 0f
-        var slidCursor = false
-
-        return TextView(this).apply {
-            text = if (prefs.isBanglaMode) "বাংলা • স্লাইড কার্সর" else "English • Slide Cursor"
-            gravity = Gravity.CENTER
-            setTextColor(theme.keyHintText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            background = theme.keyDrawable(dp(8).toFloat(), theme.keyBackground)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
-            }
-            setOnTouchListener { v, ev ->
-                when (ev.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = ev.x
-                        lastAnchorX = ev.x
-                        slidCursor = false
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val delta = ev.x - lastAnchorX
-                        if (abs(delta) >= stepPx) {
-                            if (!slidCursor) {
-                                commitPendingComposing()
-                                slidCursor = true
-                            }
-                            val steps = (delta / stepPx).toInt()
-                            val keyCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-                            repeat(abs(steps)) { sendDownUpKeyEvents(keyCode) }
-                            lastAnchorX += steps * stepPx
-                            tapHaptic(v)
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!slidCursor && abs(ev.x - downX) < stepPx) {
-                            tapHaptic(v)
-                            handleSpace()
-                        }
-                        true
-                    }
-                    else -> false
+    private fun buildKeysGridView(): View {
+        val grid = KeyGridTouchView(
+            context = this,
+            theme = theme,
+            fontScalePercent = prefs.keyFontScalePercent,
+            boldLabels = prefs.boldKeyLabels,
+            spacebarSwipeAction = prefs.spacebarSwipeAction,
+            scope = serviceScope,
+            listener = object : KeyGridListener {
+                override fun onKeyTap(spec: KeySpec) = handleKeyTap(spec)
+                override fun onKeyLongPress(spec: KeySpec) = handleKeyLongPress(spec)
+                override fun onSpaceModeSwipe(forward: Boolean) = cycleTypingMode(forward)
+                override fun onSpaceCursorSlide(steps: Int) {
+                    commitPendingComposing()
+                    val code = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+                    repeat(kotlin.math.abs(steps)) { sendDownUpKeyEvents(code) }
                 }
-            }
-        }
-    }
-
-    private fun buildClipboardPanel(): View {
-        val wrapper = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            },
+        ).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
         }
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38))
-        }
-        header.addView(TextView(this).apply {
-            text = "Clipboard (${clipItems.size}) • TTL ${prefs.clipboardTtlMinutes / 60}h ${prefs.clipboardTtlMinutes % 60}m"
-            setTextColor(theme.keyText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        header.addView(createPillButton("Clear", accent = false, minWidthDp = 52).apply {
-            setOnClickListener {
-                tapHaptic(this)
-                serviceScope.launch(Dispatchers.IO) { clipboardDao.clearAllUnpinned() }
-            }
-        })
-        header.addView(createPillButton("Keys", accent = true, minWidthDp = 56).apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
-            setOnClickListener {
-                tapHaptic(this)
-                panelMode = PanelMode.KEYS
-                renderBodyPanel()
-            }
-        })
-        wrapper.addView(header)
+        val rows = KeyboardLayoutBuilder.buildRows(
+            typingMode = prefs.typingMode,
+            keyLayer = keyLayer,
+            isShifted = isShifted,
+            isCapsLocked = isCapsLocked,
+            showNumberRow = prefs.showNumberRow,
+            actionLabel = resolveActionLabel(),
+        )
+        grid.setRows(rows)
+        return grid
+    }
 
-        val adapter = ClipboardAdapter(
-            onPaste = { clip ->
+    private fun handleKeyTap(spec: KeySpec) {
+        when (spec.action) {
+            KeyAction.CHAR -> onKeyChar(spec.commitText, spec.directCommit)
+            KeyAction.SHIFT -> handleShiftTap()
+            KeyAction.BACKSPACE -> performBackspace()
+            KeyAction.SYMBOLS_TOGGLE -> {
                 commitPendingComposing()
-                currentInputConnection?.commitText(clip.content, 1)
-                panelMode = PanelMode.KEYS
-                renderBodyPanel()
-            },
-            onTogglePin = { clip ->
-                serviceScope.launch(Dispatchers.IO) { clipboardDao.updatePinState(clip.id, !clip.isPinned) }
-            },
-            onDelete = { clip ->
-                serviceScope.launch(Dispatchers.IO) { clipboardDao.deleteById(clip.id) }
-            },
-        )
-        adapter.submitList(clipItems, prefs.clipboardTtlMinutes)
-        clipboardAdapter = adapter
-
-        val recycler = RecyclerView(this).apply {
-            layoutManager = LinearLayoutManager(this@ImeService)
-            this.adapter = adapter
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                topMargin = dp(4)
-            }
-        }
-        wrapper.addView(recycler)
-        return wrapper
-    }
-
-    private fun buildInlineSettingsPanel(): View {
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            )
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(TextView(this).apply {
-            text = "Theme & Height Settings"
-            setTextColor(theme.keyText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        header.addView(createPillButton("Full Setup", accent = false, minWidthDp = 72).apply {
-            setOnClickListener {
-                startActivity(Intent(this@ImeService, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        })
-        header.addView(createPillButton("Done", accent = true, minWidthDp = 56).apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
-            setOnClickListener {
-                panelMode = PanelMode.KEYS
+                keyLayer = if (keyLayer == KeyLayer.LETTERS) KeyLayer.SYMBOLS_1 else KeyLayer.LETTERS
                 renderBodyPanel()
             }
-        })
-        col.addView(header)
-
-        // 3 Color Themes + 5th Number Row toggle
-        val themeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        listOf(
-            KeyboardPreferences.THEME_DARK to "Dark",
-            KeyboardPreferences.THEME_LIGHT to "Light",
-            KeyboardPreferences.THEME_AMOLED to "AMOLED",
-        ).forEach { (mode, label) ->
-            themeRow.addView(createPillButton(label, accent = prefs.themeMode == mode, minWidthDp = 64).apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
-                setOnClickListener {
-                    prefs.themeMode = mode
-                    theme = KeyboardThemeSpec.resolve(this@ImeService, mode)
-                    refreshFullUi()
-                }
-            })
-        }
-        themeRow.addView(createPillButton(if (prefs.showNumberRow) "Num: ON" else "Num: OFF", accent = prefs.showNumberRow, minWidthDp = 70).apply {
-            setOnClickListener {
-                prefs.showNumberRow = !prefs.showNumberRow
+            KeyAction.SYMBOLS_PAGE -> {
+                keyLayer = if (keyLayer == KeyLayer.SYMBOLS_1) KeyLayer.SYMBOLS_2 else KeyLayer.SYMBOLS_1
                 renderBodyPanel()
             }
-        })
-        col.addView(themeRow)
-
-        col.addView(
-            buildHeightSliderRow(
-                title = "Portrait Height",
-                currentDp = prefs.portraitHeightDp,
-                minDp = KeyboardPreferences.MIN_PORTRAIT_HEIGHT_DP,
-                maxDp = KeyboardPreferences.MAX_PORTRAIT_HEIGHT_DP,
-            ) { next ->
-                prefs.portraitHeightDp = next
-                bodyHost?.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, resolveBodyHeightPx())
-            },
-        )
-
-        col.addView(
-            buildHeightSliderRow(
-                title = "Landscape Height",
-                currentDp = prefs.landscapeHeightDp,
-                minDp = KeyboardPreferences.MIN_LANDSCAPE_HEIGHT_DP,
-                maxDp = KeyboardPreferences.MAX_LANDSCAPE_HEIGHT_DP,
-            ) { next ->
-                prefs.landscapeHeightDp = next
-                bodyHost?.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, resolveBodyHeightPx())
-            },
-        )
-
-        return col
-    }
-
-    private fun buildHeightSliderRow(
-        title: String,
-        currentDp: Int,
-        minDp: Int,
-        maxDp: Int,
-        onChanged: (Int) -> Unit,
-    ): View {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val label = TextView(this).apply {
-            text = "$title: ${currentDp}dp"
-            setTextColor(theme.keyText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        }
-        val bar = SeekBar(this).apply {
-            max = maxDp - minDp
-            progress = (currentDp - minDp).coerceIn(0, max)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    val dpVal = minDp + value
-                    label.text = "$title: ${dpVal}dp"
-                    if (fromUser) onChanged(dpVal)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-                override fun onStopTrackingTouch(sb: SeekBar?) = Unit
-            })
-        }
-        box.addView(label)
-        box.addView(bar)
-        return box
-    }
-
-    private fun createKeyCap(
-        primary: String,
-        hint: String?,
-        weight: Float,
-        bgColor: Int,
-        textColor: Int,
-        textSp: Float,
-        bold: Boolean = false,
-        onClick: () -> Unit,
-    ): View {
-        val frame = FrameLayout(this).apply {
-            background = theme.keyDrawable(dp(8).toFloat(), bgColor)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
+            KeyAction.VOWELS_TOGGLE -> {
+                commitPendingComposing()
+                keyLayer = if (keyLayer == KeyLayer.VOWELS) KeyLayer.LETTERS else KeyLayer.VOWELS
+                renderBodyPanel()
             }
-            setOnClickListener {
-                tapHaptic(this)
-                onClick()
+            KeyAction.EMOJI_PANEL -> {
+                commitPendingComposing()
+                panelMode = PanelMode.EMOJI
+                updateToolbarTints()
+                renderBodyPanel()
+            }
+            KeyAction.SPACE -> handleSpace()
+            KeyAction.ENTER -> performEditorActionOrEnter()
+            KeyAction.EDIT_COPY,
+            KeyAction.EDIT_CUT,
+            KeyAction.EDIT_PASTE,
+            KeyAction.EDIT_SELECT_ALL,
+            KeyAction.EDIT_UNDO,
+            -> performEditAction(spec.action)
+        }
+    }
+
+    private fun handleKeyLongPress(spec: KeySpec) {
+        val lpAction = spec.longPressAction
+        if (lpAction != null) {
+            handleKeyTap(KeySpec(action = lpAction))
+            return
+        }
+        val lpText = spec.longPressText
+        if (!lpText.isNullOrEmpty()) {
+            commitPendingComposing()
+            currentInputConnection?.commitText(lpText, 1)
+            if (isShifted && !isCapsLocked) {
+                isShifted = false
+                renderBodyPanel()
             }
         }
-        frame.addView(TextView(this).apply {
-            text = primary
-            gravity = Gravity.CENTER
-            setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        })
-        if (!hint.isNullOrEmpty()) {
-            frame.addView(TextView(this).apply {
-                text = hint
-                setTextColor(theme.keyHintText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-                setPadding(0, dp(2), dp(4), 0)
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.END,
-                )
-            })
-        }
-        return frame
     }
 
-    private fun createPillButton(label: String, accent: Boolean, minWidthDp: Int = 56): TextView =
-        TextView(this).apply {
-            text = label
-            gravity = Gravity.CENTER
-            minWidth = dp(minWidthDp)
-            minHeight = dp(36)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (accent) theme.keyActionText else theme.keyText)
-            background = theme.keyDrawable(
-                dp(18).toFloat(),
-                if (accent) theme.accentPrimary else theme.keyBackground,
-            )
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36))
+    private fun handleShiftTap() {
+        val now = System.currentTimeMillis()
+        if (isShifted && now - lastShiftTapMs < 360L) {
+            isCapsLocked = true
+            isShifted = true
+        } else if (isCapsLocked) {
+            isCapsLocked = false
+            isShifted = false
+        } else {
+            isShifted = !isShifted
         }
+        lastShiftTapMs = now
+        renderBodyPanel()
+    }
 
-    private fun onKeyChar(ch: String, directSymbol: Boolean) {
+    private fun onKeyChar(ch: String, directCommit: Boolean) {
         val ic = currentInputConnection ?: return
-        if (prefs.isBanglaMode && !directSymbol && keyLayer == KeyLayer.LETTERS) {
+        if (prefs.typingMode == KeyboardPreferences.MODE_AVRO && !directCommit && keyLayer == KeyLayer.LETTERS) {
             composingRaw.append(ch)
             ic.setComposingText(BanglaPhoneticEngine.transliterate(composingRaw.toString()), 1)
-            updateTopStripVisibility()
+            refreshCenterStrip()
         } else {
             commitPendingComposing()
             ic.commitText(ch, 1)
@@ -969,7 +966,7 @@ class ImeService : InputMethodService() {
         if (composingRaw.isNotEmpty()) {
             ic.commitText("${BanglaPhoneticEngine.transliterate(composingRaw.toString())} ", 1)
             composingRaw.setLength(0)
-            updateTopStripVisibility()
+            refreshCenterStrip()
         } else {
             ic.commitText(" ", 1)
         }
@@ -981,18 +978,109 @@ class ImeService : InputMethodService() {
             composingRaw.deleteCharAt(composingRaw.length - 1)
             val next = if (composingRaw.isEmpty()) "" else BanglaPhoneticEngine.transliterate(composingRaw.toString())
             ic.setComposingText(next, 1)
-            updateTopStripVisibility()
+            refreshCenterStrip()
         } else {
             val selected = ic.getSelectedText(0)
-            if (!selected.isNullOrEmpty()) ic.commitText("", 1) else ic.deleteSurroundingText(1, 0)
+            if (!selected.isNullOrEmpty()) {
+                ic.commitText("", 1)
+            } else {
+                ic.deleteSurroundingText(1, 0)
+            }
         }
+    }
+
+    private fun performEditAction(action: KeyAction) {
+        val ic = currentInputConnection ?: return
+        commitPendingComposing()
+        when (action) {
+            KeyAction.EDIT_PASTE -> {
+                val handled = ic.performContextMenuAction(android.R.id.paste)
+                if (!handled) {
+                    val clip = runCatching {
+                        clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)?.coerceToText(this)?.toString()
+                    }.getOrNull().orEmpty()
+                    if (clip.isNotEmpty()) {
+                        ic.commitText(clip, 1)
+                    }
+                }
+            }
+            KeyAction.EDIT_COPY -> {
+                val selected = ic.getSelectedText(0)?.toString().orEmpty()
+                if (selected.isNotEmpty()) {
+                    ic.performContextMenuAction(android.R.id.copy)
+                    clipboardManager?.setPrimaryClip(ClipData.newPlainText("Copied", selected))
+                    showTransientMessage("কপি হয়েছে", 1300L)
+                } else {
+                    val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+                    val after = ic.getTextAfterCursor(40, 0)?.toString().orEmpty()
+                    val leftWord = before.takeLastWhile { !it.isWhitespace() }
+                    val rightWord = after.takeWhile { !it.isWhitespace() }
+                    val word = (leftWord + rightWord).trim()
+                    if (word.isNotEmpty()) {
+                        clipboardManager?.setPrimaryClip(ClipData.newPlainText("Word", word))
+                        showTransientMessage("কপি হয়েছে: $word", 1400L)
+                    } else {
+                        showTransientMessage("কপি করার শব্দ নেই", 1200L)
+                    }
+                }
+            }
+            KeyAction.EDIT_CUT -> {
+                ic.performContextMenuAction(android.R.id.cut)
+                showTransientMessage("কাট হয়েছে", 1100L)
+            }
+            KeyAction.EDIT_SELECT_ALL -> {
+                ic.performContextMenuAction(android.R.id.selectAll)
+                showTransientMessage("সব সিলেক্ট হয়েছে", 1100L)
+            }
+            KeyAction.EDIT_UNDO -> {
+                val handled = ic.performContextMenuAction(android.R.id.undo)
+                if (!handled) {
+                    val now = System.currentTimeMillis()
+                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON))
+                    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON))
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun sendCursorKey(keyCode: Int, selecting: Boolean) {
+        val ic = currentInputConnection ?: return
+        val now = System.currentTimeMillis()
+        val meta = if (selecting) KeyEvent.META_SHIFT_ON else 0
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
+    }
+
+    private fun cycleTypingMode(forward: Boolean) {
+        commitPendingComposing()
+        prefs.cycleTypingMode(forward)
+        keyLayer = KeyLayer.LETTERS
+        isShifted = false
+        isCapsLocked = false
+        voiceLocaleChip?.text = voiceController.currentLocale()
+        updateToolbarTints()
+        renderBodyPanel()
+        refreshCenterStrip()
+    }
+
+    private fun commitPendingComposing() {
+        if (composingRaw.isEmpty()) return
+        currentInputConnection?.commitText(BanglaPhoneticEngine.transliterate(composingRaw.toString()), 1)
+        composingRaw.setLength(0)
+        refreshCenterStrip()
     }
 
     private fun performEditorActionOrEnter() {
         val ic = currentInputConnection ?: return
         commitPendingComposing()
-        val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_UNSPECIFIED
-        if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED && ic.performEditorAction(action)) {
+        val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
+            ?: EditorInfo.IME_ACTION_UNSPECIFIED
+        if (action != EditorInfo.IME_ACTION_NONE &&
+            action != EditorInfo.IME_ACTION_UNSPECIFIED &&
+            ic.performEditorAction(action)
+        ) {
             return
         }
         sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
@@ -1000,7 +1088,7 @@ class ImeService : InputMethodService() {
 
     private fun resolveActionLabel(): String =
         when (currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)) {
-            EditorInfo.IME_ACTION_SEARCH -> "🔍"
+            EditorInfo.IME_ACTION_SEARCH -> "খুঁজুন"
             EditorInfo.IME_ACTION_SEND -> "➤"
             EditorInfo.IME_ACTION_GO -> "➜"
             EditorInfo.IME_ACTION_NEXT -> "⇥"
@@ -1008,20 +1096,91 @@ class ImeService : InputMethodService() {
             else -> "↵"
         }
 
-    private fun commitPendingComposing() {
-        if (composingRaw.isEmpty()) return
-        currentInputConnection?.commitText(BanglaPhoneticEngine.transliterate(composingRaw.toString()), 1)
-        composingRaw.setLength(0)
-        updateTopStripVisibility()
+    // --- Inline Clipboard Panel (Room + TTL + Pin) ---
+
+    private fun buildClipboardPanel(): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34))
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "ক্লিপবোর্ড (${clipItems.size}) • TTL ${prefs.clipboardTtlMinutes / 60}h"
+                setTextColor(theme.keyText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            },
+        )
+        header.addView(
+            createSmallPill("Clear", accent = false) {
+                serviceScope.launch(Dispatchers.IO) { clipboardDao.clearAllUnpinned() }
+            }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6) },
+        )
+        header.addView(
+            createSmallPill("কীবোর্ড", accent = true) {
+                panelMode = PanelMode.KEYS
+                updateToolbarTints()
+                renderBodyPanel()
+            },
+        )
+        wrapper.addView(header)
+
+        val adapter = ClipboardAdapter(
+            onPaste = { clip ->
+                commitPendingComposing()
+                currentInputConnection?.commitText(clip.content, 1)
+                panelMode = PanelMode.KEYS
+                updateToolbarTints()
+                renderBodyPanel()
+            },
+            onTogglePin = { clip ->
+                serviceScope.launch(Dispatchers.IO) { clipboardDao.updatePinState(clip.id, !clip.isPinned) }
+            },
+            onDelete = { clip ->
+                serviceScope.launch(Dispatchers.IO) { clipboardDao.deleteById(clip.id) }
+            },
+        )
+        adapter.submitList(clipItems, prefs.clipboardTtlMinutes)
+        clipboardAdapter = adapter
+
+        wrapper.addView(
+            RecyclerView(this).apply {
+                layoutManager = LinearLayoutManager(this@ImeService)
+                this.adapter = adapter
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                    topMargin = dp(4)
+                }
+            },
+        )
+        return wrapper
     }
 
-    private fun toggleLanguage() {
-        commitPendingComposing()
-        prefs.isBanglaMode = !prefs.isBanglaMode
-        langChipBtn?.text = if (prefs.isBanglaMode) "বাংলা" else "ENG"
-        voiceDiagLangChip?.text = voiceController.currentLocale()
-        renderBodyPanel()
-    }
+    private fun createSmallPill(label: String, accent: Boolean, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (accent) theme.keyActionText else theme.keyText)
+            background = theme.keyDrawable(dp(14).toFloat(), if (accent) theme.accentPrimary else theme.keyBackground)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30))
+            setOnClickListener {
+                tapHaptic(this)
+                onClick()
+            }
+        }
 
     private fun launchPermissionGate() {
         startActivity(
@@ -1031,7 +1190,8 @@ class ImeService : InputMethodService() {
 
     private fun capturePrimaryClip() {
         val text = runCatching {
-            clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+            clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
         }.getOrNull().orEmpty()
         if (text.isEmpty() || text.length > 4000) return
         serviceScope.launch(Dispatchers.IO) {
@@ -1042,10 +1202,6 @@ class ImeService : InputMethodService() {
                 clipboardDao.insert(ClipboardItem(content = text, createdAt = System.currentTimeMillis(), isPinned = false))
             }
         }
-    }
-
-    private fun updateClipboardCounterLabel() {
-        clipCounterBtn?.text = "📋 ${clipItems.size}"
     }
 
     private fun resolveBodyHeightPx(): Int {
@@ -1093,7 +1249,7 @@ class ImeService : InputMethodService() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val bodyTv = TextView(parent.context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -1106,16 +1262,17 @@ class ImeService : InputMethodService() {
 
             val pinBtn = TextView(parent.context).apply {
                 gravity = Gravity.CENTER
-                minWidth = dp(44)
-                minHeight = dp(44)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                minWidth = dp(42)
+                minHeight = dp(42)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
             }
-            val delBtn = TextView(parent.context).apply {
-                text = "✕"
-                gravity = Gravity.CENTER
-                minWidth = dp(44)
-                minHeight = dp(44)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            val delBtn = ImageView(parent.context).apply {
+                setImageResource(R.drawable.ic_kb_close)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                contentDescription = "Delete clip"
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             }
             row.addView(pinBtn)
             row.addView(delBtn)
@@ -1130,22 +1287,19 @@ class ImeService : InputMethodService() {
 
             val remainingMs = (item.createdAt + ttlMinutes.toLong() * 60_000L) - System.currentTimeMillis()
             val metaText = if (item.isPinned) {
-                "📌 Pinned • Permanent"
-            } else if (remainingMs <= 0L) {
-                "⏳ Expiring soon"
+                "Pinned"
             } else {
-                val mins = remainingMs / 60_000L
+                val mins = (remainingMs / 60_000L).coerceAtLeast(1L)
                 val hrs = mins / 60L
                 val remM = mins % 60L
-                if (hrs > 0L) "⏳ ${hrs}h ${remM}m left" else "⏳ ${remM}m left"
+                if (hrs > 0L) "Expires in ${hrs}h ${remM}m" else "Expires in ${remM}m"
             }
             holder.metaTv.text = metaText
             holder.metaTv.setTextColor(if (item.isPinned) theme.accentPrimary else theme.keyHintText)
 
-            holder.pinBtn.text = if (item.isPinned) "📌" else "📍"
-            holder.pinBtn.background = theme.keyDrawable(dp(12).toFloat(), Color.TRANSPARENT)
-            holder.delBtn.setTextColor(theme.keyHintText)
-            holder.delBtn.background = theme.keyDrawable(dp(12).toFloat(), Color.TRANSPARENT)
+            holder.pinBtn.text = if (item.isPinned) "PIN" else "Pin"
+            holder.pinBtn.setTextColor(if (item.isPinned) theme.accentPrimary else theme.keyHintText)
+            holder.delBtn.setColorFilter(theme.keyHintText)
 
             holder.textCol.setOnClickListener {
                 tapHaptic(it)
@@ -1167,7 +1321,7 @@ class ImeService : InputMethodService() {
             val bodyTv: TextView,
             val metaTv: TextView,
             val pinBtn: TextView,
-            val delBtn: TextView,
+            val delBtn: ImageView,
         ) : RecyclerView.ViewHolder(row)
     }
 }

@@ -10,9 +10,53 @@ class KeyboardPreferences(context: Context) {
         Context.MODE_PRIVATE,
     )
 
+    var typingMode: String
+        get() {
+            val saved = prefs.getString(KEY_TYPING_MODE, null)
+            if (saved != null && saved in VALID_TYPING_MODES) return saved
+            return if (prefs.getBoolean(KEY_IS_BANGLA_MODE, true)) MODE_AVRO else MODE_ENGLISH
+        }
+        set(value) {
+            val normalized = if (value in VALID_TYPING_MODES) value else MODE_AVRO
+            prefs.edit()
+                .putString(KEY_TYPING_MODE, normalized)
+                .putBoolean(KEY_IS_BANGLA_MODE, normalized != MODE_ENGLISH)
+                .apply()
+        }
+
     var isBanglaMode: Boolean
-        get() = prefs.getBoolean(KEY_IS_BANGLA_MODE, true)
-        set(value) = prefs.edit().putBoolean(KEY_IS_BANGLA_MODE, value).apply()
+        get() = typingMode != MODE_ENGLISH
+        set(value) {
+            val targetMode = if (value) {
+                if (typingMode == MODE_BANGLA_DIRECT) MODE_BANGLA_DIRECT else MODE_AVRO
+            } else {
+                MODE_ENGLISH
+            }
+            prefs.edit()
+                .putString(KEY_TYPING_MODE, targetMode)
+                .putBoolean(KEY_IS_BANGLA_MODE, value)
+                .apply()
+        }
+
+    fun cycleTypingMode(forward: Boolean = true): String {
+        val idx = TYPING_MODE_ORDER.indexOf(typingMode).coerceAtLeast(0)
+        val nextIdx = if (forward) {
+            (idx + 1) % TYPING_MODE_ORDER.size
+        } else {
+            (idx - 1 + TYPING_MODE_ORDER.size) % TYPING_MODE_ORDER.size
+        }
+        val next = TYPING_MODE_ORDER[nextIdx]
+        typingMode = next
+        return next
+    }
+
+    var spacebarSwipeAction: String
+        get() = prefs.getString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH)
+            ?.takeIf { it in VALID_SWIPE_ACTIONS } ?: SWIPE_MODE_SWITCH
+        set(value) {
+            val normalized = if (value in VALID_SWIPE_ACTIONS) value else SWIPE_MODE_SWITCH
+            prefs.edit().putString(KEY_SPACEBAR_SWIPE_ACTION, normalized).apply()
+        }
 
     var portraitHeightDp: Int
         get() = prefs.getInt(KEY_PORTRAIT_HEIGHT_DP, DEFAULT_PORTRAIT_HEIGHT_DP)
@@ -34,14 +78,47 @@ class KeyboardPreferences(context: Context) {
             )
             .apply()
 
+    var keyboardWidthPercent: Int
+        get() = prefs.getInt(KEY_WIDTH_PERCENT, DEFAULT_WIDTH_PERCENT)
+            .coerceIn(MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT)
+        set(value) = prefs.edit()
+            .putInt(KEY_WIDTH_PERCENT, value.coerceIn(MIN_WIDTH_PERCENT, MAX_WIDTH_PERCENT))
+            .apply()
+
+    var keyboardAlignment: String
+        get() = prefs.getString(KEY_ALIGNMENT, ALIGN_CENTER)
+            ?.takeIf { it in VALID_ALIGNMENTS } ?: ALIGN_CENTER
+        set(value) {
+            val normalized = if (value in VALID_ALIGNMENTS) value else ALIGN_CENTER
+            prefs.edit().putString(KEY_ALIGNMENT, normalized).apply()
+        }
+
+    var bottomOffsetDp: Int
+        get() = prefs.getInt(KEY_BOTTOM_OFFSET_DP, DEFAULT_BOTTOM_OFFSET_DP)
+            .coerceIn(MIN_BOTTOM_OFFSET_DP, MAX_BOTTOM_OFFSET_DP)
+        set(value) = prefs.edit()
+            .putInt(KEY_BOTTOM_OFFSET_DP, value.coerceIn(MIN_BOTTOM_OFFSET_DP, MAX_BOTTOM_OFFSET_DP))
+            .apply()
+
+    var keyFontScalePercent: Int
+        get() = prefs.getInt(KEY_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT)
+            .coerceIn(MIN_FONT_SCALE_PERCENT, MAX_FONT_SCALE_PERCENT)
+        set(value) = prefs.edit()
+            .putInt(KEY_FONT_SCALE_PERCENT, value.coerceIn(MIN_FONT_SCALE_PERCENT, MAX_FONT_SCALE_PERCENT))
+            .apply()
+
+    var boldKeyLabels: Boolean
+        get() = prefs.getBoolean(KEY_BOLD_LABELS, false)
+        set(value) = prefs.edit().putBoolean(KEY_BOLD_LABELS, value).apply()
+
     var showNumberRow: Boolean
-        get() = prefs.getBoolean(KEY_SHOW_NUMBER_ROW, true)
+        get() = prefs.getBoolean(KEY_SHOW_NUMBER_ROW, false)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_NUMBER_ROW, value).apply()
 
     var themeMode: String
-        get() = prefs.getString(KEY_THEME_MODE, THEME_SYSTEM) ?: THEME_SYSTEM
+        get() = prefs.getString(KEY_THEME_MODE, THEME_DARK) ?: THEME_DARK
         set(value) {
-            val normalized = if (value in VALID_THEMES) value else THEME_SYSTEM
+            val normalized = if (value in VALID_THEMES) value else THEME_DARK
             prefs.edit().putString(KEY_THEME_MODE, normalized).apply()
         }
 
@@ -56,10 +133,12 @@ class KeyboardPreferences(context: Context) {
             .apply()
 
     var sttProvider: String
-        get() = prefs.getString(KEY_STT_PROVIDER, PROVIDER_ANDROID) ?: PROVIDER_ANDROID
+        get() {
+            val raw = prefs.getString(KEY_STT_PROVIDER, PROVIDER_WHISPER) ?: PROVIDER_WHISPER
+            return normalizeProvider(raw)
+        }
         set(value) {
-            val normalized = if (value in VALID_PROVIDERS) value else PROVIDER_ANDROID
-            prefs.edit().putString(KEY_STT_PROVIDER, normalized).apply()
+            prefs.edit().putString(KEY_STT_PROVIDER, normalizeProvider(value)).apply()
         }
 
     var sttApiKey: String
@@ -85,6 +164,56 @@ class KeyboardPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_PREFER_BUILT_IN_MIC, true)
         set(value) = prefs.edit().putBoolean(KEY_PREFER_BUILT_IN_MIC, value).apply()
 
+    var geminiApiKey: String
+        get() = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
+
+    var geminiModel: String
+        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+        set(value) {
+            val cleaned = value.trim().ifEmpty { DEFAULT_GEMINI_MODEL }
+            prefs.edit().putString(KEY_GEMINI_MODEL, cleaned).apply()
+        }
+
+    var autoProofreadVoice: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_PROOFREAD_VOICE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_PROOFREAD_VOICE, value).apply()
+
+    fun getRecentEmojis(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_EMOJIS, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\u001F").filter { it.isNotBlank() }
+    }
+
+    fun recordRecentEmoji(emoji: String) {
+        if (emoji.isBlank()) return
+        val updated = buildList {
+            add(emoji)
+            getRecentEmojis().forEach { existing ->
+                if (existing != emoji && size < MAX_RECENT_EMOJIS) {
+                    add(existing)
+                }
+            }
+        }
+        prefs.edit().putString(KEY_RECENT_EMOJIS, updated.joinToString("\u001F")).apply()
+    }
+
+    fun resetLayoutDefaults() {
+        prefs.edit()
+            .putInt(KEY_PORTRAIT_HEIGHT_DP, DEFAULT_PORTRAIT_HEIGHT_DP)
+            .putInt(KEY_LANDSCAPE_HEIGHT_DP, DEFAULT_LANDSCAPE_HEIGHT_DP)
+            .putInt(KEY_WIDTH_PERCENT, DEFAULT_WIDTH_PERCENT)
+            .putString(KEY_ALIGNMENT, ALIGN_CENTER)
+            .putInt(KEY_BOTTOM_OFFSET_DP, DEFAULT_BOTTOM_OFFSET_DP)
+            .putInt(KEY_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT)
+            .putBoolean(KEY_BOLD_LABELS, false)
+            .putBoolean(KEY_SHOW_NUMBER_ROW, false)
+            .putString(KEY_THEME_MODE, THEME_DARK)
+            .putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH)
+            .putBoolean(KEY_AUTO_PROOFREAD_VOICE, true)
+            .apply()
+    }
+
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -96,9 +225,16 @@ class KeyboardPreferences(context: Context) {
     companion object {
         const val PREFS_NAME = "iqoo_bangla_ime_prefs"
 
+        const val KEY_TYPING_MODE = "typing_mode"
         const val KEY_IS_BANGLA_MODE = "is_bangla_mode"
+        const val KEY_SPACEBAR_SWIPE_ACTION = "spacebar_swipe_action"
         const val KEY_PORTRAIT_HEIGHT_DP = "portrait_height_dp"
         const val KEY_LANDSCAPE_HEIGHT_DP = "landscape_height_dp"
+        const val KEY_WIDTH_PERCENT = "keyboard_width_percent"
+        const val KEY_ALIGNMENT = "keyboard_alignment"
+        const val KEY_BOTTOM_OFFSET_DP = "bottom_offset_dp"
+        const val KEY_FONT_SCALE_PERCENT = "key_font_scale_percent"
+        const val KEY_BOLD_LABELS = "bold_key_labels"
         const val KEY_SHOW_NUMBER_ROW = "show_number_row"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_CLIPBOARD_TTL_MINUTES = "clipboard_ttl_minutes"
@@ -107,14 +243,45 @@ class KeyboardPreferences(context: Context) {
         const val KEY_WHISPER_ENDPOINT = "whisper_endpoint"
         const val KEY_WHISPER_MODEL = "whisper_model"
         const val KEY_PREFER_BUILT_IN_MIC = "prefer_built_in_mic"
+        const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        const val KEY_GEMINI_MODEL = "gemini_model"
+        const val KEY_AUTO_PROOFREAD_VOICE = "auto_proofread_voice"
+        const val KEY_RECENT_EMOJIS = "recent_emojis"
 
-        const val DEFAULT_PORTRAIT_HEIGHT_DP = 292
-        const val MIN_PORTRAIT_HEIGHT_DP = 220
-        const val MAX_PORTRAIT_HEIGHT_DP = 380
+        const val MODE_AVRO = "AVRO"
+        const val MODE_BANGLA_DIRECT = "BANGLA_DIRECT"
+        const val MODE_ENGLISH = "ENGLISH"
+        val TYPING_MODE_ORDER = listOf(MODE_AVRO, MODE_BANGLA_DIRECT, MODE_ENGLISH)
+        val VALID_TYPING_MODES = TYPING_MODE_ORDER.toSet()
 
-        const val DEFAULT_LANDSCAPE_HEIGHT_DP = 204
-        const val MIN_LANDSCAPE_HEIGHT_DP = 160
-        const val MAX_LANDSCAPE_HEIGHT_DP = 280
+        const val SWIPE_MODE_SWITCH = "MODE_SWITCH"
+        const val SWIPE_CURSOR_SLIDE = "CURSOR_SLIDE"
+        val VALID_SWIPE_ACTIONS = setOf(SWIPE_MODE_SWITCH, SWIPE_CURSOR_SLIDE)
+
+        const val ALIGN_LEFT = "LEFT"
+        const val ALIGN_CENTER = "CENTER"
+        const val ALIGN_RIGHT = "RIGHT"
+        val VALID_ALIGNMENTS = setOf(ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT)
+
+        const val DEFAULT_PORTRAIT_HEIGHT_DP = 252
+        const val MIN_PORTRAIT_HEIGHT_DP = 185
+        const val MAX_PORTRAIT_HEIGHT_DP = 340
+
+        const val DEFAULT_LANDSCAPE_HEIGHT_DP = 176
+        const val MIN_LANDSCAPE_HEIGHT_DP = 130
+        const val MAX_LANDSCAPE_HEIGHT_DP = 240
+
+        const val DEFAULT_WIDTH_PERCENT = 100
+        const val MIN_WIDTH_PERCENT = 75
+        const val MAX_WIDTH_PERCENT = 100
+
+        const val DEFAULT_BOTTOM_OFFSET_DP = 0
+        const val MIN_BOTTOM_OFFSET_DP = 0
+        const val MAX_BOTTOM_OFFSET_DP = 56
+
+        const val DEFAULT_FONT_SCALE_PERCENT = 100
+        const val MIN_FONT_SCALE_PERCENT = 80
+        const val MAX_FONT_SCALE_PERCENT = 145
 
         // Default 6.5 hours (390 minutes) within the 6-7 hour unpinned TTL window
         const val DEFAULT_CLIPBOARD_TTL_MINUTES = 390
@@ -132,7 +299,19 @@ class KeyboardPreferences(context: Context) {
         const val PROVIDER_GOOGLE_STT = "google_stt"
         val VALID_PROVIDERS = setOf(PROVIDER_ANDROID, PROVIDER_WHISPER, PROVIDER_GOOGLE_STT)
 
-        const val DEFAULT_WHISPER_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
-        const val DEFAULT_WHISPER_MODEL = "whisper-1"
+        const val DEFAULT_WHISPER_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
+        const val DEFAULT_WHISPER_MODEL = "whisper-large-v3"
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+
+        private const val MAX_RECENT_EMOJIS = 24
+
+        fun normalizeProvider(value: String): String {
+            return when (value.trim().lowercase()) {
+                "whisper", "groq", "openai" -> PROVIDER_WHISPER
+                "google_stt", "google" -> PROVIDER_GOOGLE_STT
+                "android", "system" -> PROVIDER_ANDROID
+                else -> PROVIDER_WHISPER
+            }
+        }
     }
 }

@@ -152,9 +152,10 @@ class VoiceTypingController(
         resetBluetoothScoConflict()
         requestVoiceAudioFocus()
 
+        val provider = prefs.sttProvider
+        val hasApiKey = prefs.sttApiKey.isNotBlank()
         val useFallbackDirectly = forceFallback ||
-            prefs.sttProvider == KeyboardPreferences.PROVIDER_WHISPER ||
-            prefs.sttProvider == KeyboardPreferences.PROVIDER_GOOGLE_STT
+            (hasApiKey && (provider == KeyboardPreferences.PROVIDER_WHISPER || provider == KeyboardPreferences.PROVIDER_GOOGLE_STT))
 
         if (useFallbackDirectly) {
             startFallbackCapture()
@@ -360,28 +361,24 @@ class VoiceTypingController(
 
                     releaseSpeechRecognizer()
                     abandonVoiceAudioFocus()
-                    activeFlag.set(false)
 
                     if (best.isNotEmpty()) {
-                        onCommitText("$best ")
+                        finalizeTranscriptAndCommit(best, locale, fromFallback = false)
+                    } else {
+                        activeFlag.set(false)
+                        emitState(
+                            VoiceUiState(
+                                isListening = false,
+                                isProcessing = false,
+                                engine = EngineType.IDLE,
+                                localeTag = locale,
+                                statusText = if (prefs.isBanglaMode) "কোনো কথা শনাক্ত হয়নি" else "No speech detected",
+                                partialText = "",
+                                rmsDb = 0f,
+                                isFallback = false,
+                            ),
+                        )
                     }
-
-                    emitState(
-                        VoiceUiState(
-                            isListening = false,
-                            isProcessing = false,
-                            engine = EngineType.IDLE,
-                            localeTag = locale,
-                            statusText = if (best.isNotEmpty()) {
-                                if (prefs.isBanglaMode) "সম্পন্ন" else "Done"
-                            } else {
-                                if (prefs.isBanglaMode) "কোনো কথা শনাক্ত হয়নি" else "No speech detected"
-                            },
-                            partialText = "",
-                            rmsDb = 0f,
-                            isFallback = false,
-                        ),
-                    )
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
@@ -712,34 +709,109 @@ class VoiceTypingController(
                     postToWhisperApi(wavBytes, endpoint, apiKey, model, langCode)
                 }
 
-                activeFlag.set(false)
                 abandonVoiceAudioFocus()
 
                 if (transcript.isNotEmpty()) {
-                    mainHandler.post { onCommitText("$transcript ") }
+                    finalizeTranscriptAndCommit(transcript, localeTag, fromFallback = true)
+                } else {
+                    activeFlag.set(false)
+                    emitState(
+                        VoiceUiState(
+                            isListening = false,
+                            isProcessing = false,
+                            engine = EngineType.IDLE,
+                            localeTag = localeTag,
+                            statusText = if (prefs.isBanglaMode) "কোনো টেক্সট পাওয়া যায়নি" else "Empty transcript",
+                            partialText = "",
+                            rmsDb = 0f,
+                            isFallback = false,
+                        ),
+                    )
                 }
+            } catch (e: Exception) {
+                abandonVoiceAudioFocus()
+                activeFlag.set(false)
+                emitError(e.localizedMessage ?: "STT upload error")
+            }
+        }
+    }
 
+    private fun finalizeTranscriptAndCommit(
+        rawTranscript: String,
+        localeTag: String,
+        fromFallback: Boolean,
+    ) {
+        val normalized = GeminiProofreader.normalizeBanglaVoiceText(rawTranscript)
+        if (normalized.isEmpty()) {
+            activeFlag.set(false)
+            emitState(
+                VoiceUiState(
+                    isListening = false,
+                    isProcessing = false,
+                    engine = EngineType.IDLE,
+                    localeTag = localeTag,
+                    statusText = if (prefs.isBanglaMode) "কোনো কথা শনাক্ত হয়নি" else "No speech detected",
+                ),
+            )
+            return
+        }
+
+        val shouldProofread = prefs.autoProofreadVoice && prefs.geminiApiKey.isNotBlank()
+        if (!shouldProofread) {
+            activeFlag.set(false)
+            mainHandler.post { onCommitText("$normalized ") }
+            emitState(
+                VoiceUiState(
+                    isListening = false,
+                    isProcessing = false,
+                    engine = EngineType.IDLE,
+                    localeTag = localeTag,
+                    statusText = if (prefs.isBanglaMode) "সম্পন্ন" else "Done",
+                    partialText = "",
+                    rmsDb = 0f,
+                    isFallback = false,
+                ),
+            )
+            return
+        }
+
+        emitState(
+            VoiceUiState(
+                isListening = false,
+                isProcessing = true,
+                engine = if (fromFallback) EngineType.WHISPER_FALLBACK else EngineType.ANDROID_SPEECH,
+                localeTag = localeTag,
+                statusText = "✨ AI বানান ঠিক করছে...",
+                partialText = "",
+                rmsDb = 0f,
+                isFallback = fromFallback,
+            ),
+        )
+
+        uploadJob = scope.launch {
+            val proofreadResult = GeminiProofreader.proofread(normalized, prefs)
+            val finalText = proofreadResult.getOrNull()?.takeIf { it.isNotBlank() } ?: normalized
+            val aiApplied = proofreadResult.isSuccess && finalText.isNotBlank()
+            activeFlag.set(false)
+            if (!destroyedFlag.get()) {
+                mainHandler.post { onCommitText("$finalText ") }
                 emitState(
                     VoiceUiState(
                         isListening = false,
                         isProcessing = false,
                         engine = EngineType.IDLE,
                         localeTag = localeTag,
-                        statusText = if (transcript.isNotEmpty()) {
-                            if (prefs.isBanglaMode) "সম্পন্ন" else "Done"
-                        } else {
-                            if (prefs.isBanglaMode) "কোনো টেক্সট পাওয়া যায়নি" else "Empty transcript"
+                        statusText = when {
+                            aiApplied && prefs.isBanglaMode -> "✨ বানান ঠিক সম্পন্ন"
+                            aiApplied -> "✨ Proofread done"
+                            prefs.isBanglaMode -> "সম্পন্ন"
+                            else -> "Done"
                         },
                         partialText = "",
                         rmsDb = 0f,
                         isFallback = false,
                     ),
                 )
-            } catch (e: Exception) {
-                abandonVoiceAudioFocus()
-                emitError(e.localizedMessage ?: "STT upload error")
-            } finally {
-                activeFlag.set(false)
             }
         }
     }
@@ -774,6 +846,13 @@ class VoiceTypingController(
 
                 writeField("model", model)
                 writeField("language", langCode)
+                writeField("temperature", "0")
+                if (langCode == "bn") {
+                    writeField(
+                        "prompt",
+                        "শুদ্ধ বাংলা বানান, সঠিক যুক্তবর্ণ ও যতিচিহ্ন (। , ?) সহ স্বাভাবিক বাংলা বাক্য।",
+                    )
+                }
 
                 out.writeBytes("--$boundary\r\n")
                 out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"voice_input.wav\"\r\n")
