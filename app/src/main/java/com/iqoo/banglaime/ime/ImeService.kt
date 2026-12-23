@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -40,12 +41,14 @@ import com.iqoo.banglaime.clipboard.ClipboardDatabase
 import com.iqoo.banglaime.clipboard.ClipboardItem
 import com.iqoo.banglaime.phonetic.BanglaPhoneticEngine
 import com.iqoo.banglaime.prefs.KeyboardPreferences
+import com.iqoo.banglaime.ui.BanglaSticker
 import com.iqoo.banglaime.ui.EmojiPanelListener
 import com.iqoo.banglaime.ui.EmojiPanelView
 import com.iqoo.banglaime.ui.PermissionGateActivity
 import com.iqoo.banglaime.ui.ResizePanelListener
 import com.iqoo.banglaime.ui.ResizePanelView
 import com.iqoo.banglaime.ui.SetupActivity
+import com.iqoo.banglaime.ui.StickerSender
 import com.iqoo.banglaime.ui.TextEditPadListener
 import com.iqoo.banglaime.ui.TextEditPadView
 import com.iqoo.banglaime.ui.VoiceWaveformView
@@ -58,6 +61,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.text.BreakIterator
 
 class ImeService : InputMethodService() {
 
@@ -73,6 +77,7 @@ class ImeService : InputMethodService() {
     private var theme: KeyboardThemeSpec = KeyboardThemeSpec.dark()
     private var panelMode = PanelMode.KEYS
     private var keyLayer = KeyLayer.LETTERS
+    private var banglaDigitsActive = true
     private var isShifted = false
     private var isCapsLocked = false
     private var lastShiftTapMs = 0L
@@ -85,6 +90,10 @@ class ImeService : InputMethodService() {
     private var showVoiceStrip = false
     private var transientStatus: String? = null
     private var proofreadJob: Job? = null
+
+    private var quickPasteText: String? = null
+    private var quickPasteExpiresAtMs: Long = 0L
+    private var lastCapturedClipText: String? = null
 
     private var outerRoot: FrameLayout? = null
     private var keyboardFrame: LinearLayout? = null
@@ -114,6 +123,12 @@ class ImeService : InputMethodService() {
         refreshCenterStrip()
     }
 
+    private val expireQuickPasteRunnable = Runnable {
+        quickPasteText = null
+        quickPasteExpiresAtMs = 0L
+        refreshCenterStrip()
+    }
+
     private val hideVoiceStripRunnable = Runnable {
         if (!voiceState.isListening && !voiceState.isProcessing) {
             showVoiceStrip = false
@@ -138,7 +153,10 @@ class ImeService : InputMethodService() {
                 showVoiceStrip = true
                 voiceController.toggleListening(forceFallback = fallback)
             } else {
-                showTransientMessage(if (prefs.isBanglaMode) "মাইক অনুমতি নেই" else "Mic permission denied", 2000L)
+                showTransientMessage(
+                    if (prefs.isBanglaMode) "মাইক অনুমতি নেই" else "Mic permission denied",
+                    2000L,
+                )
             }
         }
     }
@@ -156,6 +174,7 @@ class ImeService : InputMethodService() {
             onRequestMicPermission = { launchPermissionGate() },
             onCommitText = { text ->
                 commitPendingComposing()
+                currentInputConnection?.finishComposingText()
                 currentInputConnection?.commitText(text, 1)
             },
             onUiStateChanged = { state -> renderVoiceState(state) },
@@ -185,6 +204,7 @@ class ImeService : InputMethodService() {
         theme = KeyboardThemeSpec.resolve(this, prefs.themeMode)
 
         val outer = FrameLayout(this).apply {
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setBackgroundColor(theme.background)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -195,20 +215,34 @@ class ImeService : InputMethodService() {
 
         val frame = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setBackgroundColor(theme.background)
         }
         keyboardFrame = frame
         outer.addView(frame)
 
         ViewCompat.setOnApplyWindowInsetsListener(outer) { _, insets ->
-            navBottomInsetPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            applyKeyboardFrameGeometry()
+            val navBarsBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val gestureBottom = insets.getInsets(WindowInsetsCompat.Type.systemGestures()).bottom
+            val resolvedBottom = maxOf(navBarsBottom, if (navBarsBottom == 0) gestureBottom else 0)
+            if (resolvedBottom != navBottomInsetPx) {
+                navBottomInsetPx = resolvedBottom
+                applyKeyboardFrameGeometry()
+            }
             insets
         }
+        outer.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                ViewCompat.requestApplyInsets(v)
+            }
+
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
 
         frame.addView(buildSingleTopBar())
 
         val host = FrameLayout(this).apply {
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 resolveBodyHeightPx(),
@@ -229,9 +263,25 @@ class ImeService : InputMethodService() {
         theme = KeyboardThemeSpec.resolve(this, prefs.themeMode)
         composingRaw.setLength(0)
         panelMode = PanelMode.KEYS
-        keyLayer = KeyLayer.LETTERS
+        isShifted = false
+        isCapsLocked = false
+
+        val inputClass = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
+        val isNumericField = inputClass == InputType.TYPE_CLASS_NUMBER ||
+            inputClass == InputType.TYPE_CLASS_PHONE ||
+            inputClass == InputType.TYPE_CLASS_DATETIME
+
+        if (isNumericField) {
+            keyLayer = KeyLayer.NUMPAD
+            banglaDigitsActive = false
+        } else {
+            keyLayer = KeyLayer.LETTERS
+            banglaDigitsActive = prefs.isBanglaMode
+        }
+
         showVoiceStrip = false
         transientStatus = null
+        outerRoot?.let { ViewCompat.requestApplyInsets(it) }
         refreshFullUi()
         capturePrimaryClip()
     }
@@ -251,6 +301,7 @@ class ImeService : InputMethodService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         theme = KeyboardThemeSpec.resolve(this, prefs.themeMode)
+        outerRoot?.let { ViewCompat.requestApplyInsets(it) }
         refreshFullUi()
     }
 
@@ -269,6 +320,7 @@ class ImeService : InputMethodService() {
 
     private fun buildSingleTopBar(): View {
         val host = FrameLayout(this).apply {
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setBackgroundColor(theme.toolbarBackground)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42))
         }
@@ -283,6 +335,7 @@ class ImeService : InputMethodService() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setPadding(dp(4), 0, dp(4), 0)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -304,6 +357,7 @@ class ImeService : InputMethodService() {
         val modeChip = TextView(this).apply {
             text = KeyboardLayouts.shortModeBadge(prefs.typingMode)
             gravity = Gravity.CENTER
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -318,7 +372,7 @@ class ImeService : InputMethodService() {
         langModeChip = modeChip
         bar.addView(modeChip)
 
-        // Center: Live suggestions + "✨ বানান" AI Fix chip (or transient status)
+        // Center: Live suggestions + quick-paste chip + "✨ বানান" AI Fix chip
         val centerScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
@@ -336,6 +390,7 @@ class ImeService : InputMethodService() {
         val clipGroup = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setPadding(dp(5), 0, dp(5), 0)
             contentDescription = "Clipboard history"
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36))
@@ -373,7 +428,7 @@ class ImeService : InputMethodService() {
         resizeIconView = rBtn
         bar.addView(rBtn)
 
-        // Right: Mic vector icon (tap = Primary+Watchdog / Whisper, long-press = direct AudioRecord Whisper)
+        // Right: Mic vector icon (tap = Gemini/Primary+Watchdog, long-press = direct AudioRecord fallback)
         val mBtn = createToolbarIconButton(R.drawable.ic_kb_mic, "Voice typing") {
             pendingForceFallback = false
             showVoiceStrip = true
@@ -403,6 +458,7 @@ class ImeService : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setPadding(dp(6), 0, dp(4), 0)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -446,6 +502,7 @@ class ImeService : InputMethodService() {
         val localeChip = TextView(this).apply {
             text = voiceController.currentLocale()
             gravity = Gravity.CENTER
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(theme.keyText)
@@ -483,6 +540,7 @@ class ImeService : InputMethodService() {
         setColorFilter(theme.keyText)
         scaleType = ImageView.ScaleType.CENTER_INSIDE
         contentDescription = desc
+        isSoundEffectsEnabled = prefs.keySoundEnabled
         setPadding(dp(7), dp(7), dp(7), dp(7))
         background = theme.keyDrawable(dp(18).toFloat(), Color.TRANSPARENT)
         layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
@@ -541,6 +599,7 @@ class ImeService : InputMethodService() {
                     TextView(this).apply {
                         text = candidate
                         gravity = Gravity.CENTER
+                        isSoundEffectsEnabled = prefs.keySoundEnabled
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                         typeface = if (idx == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                         setTextColor(if (idx == 0) theme.keyActionText else theme.keyText)
@@ -565,10 +624,51 @@ class ImeService : InputMethodService() {
             return
         }
 
+        // Quick 1-tap Clipboard Paste chip (shown for 60s when fresh text/OTP is copied)
+        val freshClip = quickPasteText?.takeIf {
+            it.isNotBlank() && System.currentTimeMillis() < quickPasteExpiresAtMs
+        }
+        if (freshClip != null) {
+            val compactPreview = freshClip.replace('\n', ' ').trim().let {
+                if (it.length > 14) "${it.take(13)}…" else it
+            }
+            row.addView(
+                TextView(this).apply {
+                    text = "📋 $compactPreview"
+                    gravity = Gravity.CENTER
+                    isSoundEffectsEnabled = prefs.keySoundEnabled
+                    setTextColor(theme.keyActionText)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    setPadding(dp(9), dp(3), dp(9), dp(3))
+                    background = theme.keyDrawable(dp(14).toFloat(), theme.accentPrimary)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dp(28),
+                    ).apply { marginEnd = dp(5) }
+                    setOnClickListener {
+                        tapHaptic(this)
+                        val ic = currentInputConnection
+                        if (ic != null) {
+                            commitPendingComposing()
+                            ic.finishComposingText()
+                            ic.commitText(freshClip, 1)
+                        }
+                        quickPasteText = null
+                        quickPasteExpiresAtMs = 0L
+                        mainHandler.removeCallbacks(expireQuickPasteRunnable)
+                        showTransientMessage("পেস্ট হয়েছে", 1200L)
+                    }
+                },
+            )
+        }
+
         // Default sleek "✨ বানান" AI Proofread chip
         val aiChip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setPadding(dp(9), dp(3), dp(10), dp(3))
             background = theme.keyDrawable(dp(14).toFloat(), theme.keyBackground, strokePx = dp(1))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28))
@@ -612,9 +712,15 @@ class ImeService : InputMethodService() {
             showVoiceStrip = true
         }
 
-        val isFallback = state.engine == VoiceTypingController.EngineType.WHISPER_FALLBACK || state.isFallback
+        val isGemini = state.engine == VoiceTypingController.EngineType.GEMINI_AUDIO
+        val isFallback = state.engine == VoiceTypingController.EngineType.WHISPER_FALLBACK ||
+            (!isGemini && state.isFallback)
         voiceEngineBadge?.apply {
-            text = if (isFallback) "WHISPER" else "VOICE"
+            text = when {
+                isGemini -> "✨ GEMINI"
+                isFallback -> "WHISPER"
+                else -> "VOICE"
+            }
             background = theme.keyDrawable(
                 dp(8).toFloat(),
                 if (isFallback) theme.accentFallback else theme.accentPrimary,
@@ -643,6 +749,7 @@ class ImeService : InputMethodService() {
     private fun triggerManualAiProofread() {
         commitPendingComposing()
         val ic = currentInputConnection ?: return
+        ic.finishComposingText()
 
         if (prefs.geminiApiKey.isBlank()) {
             showTransientMessage("Setup-এ Gemini API Key দিন", 2200L)
@@ -697,7 +804,7 @@ class ImeService : InputMethodService() {
         }
     }
 
-    // --- Geometry (Width, Horizontal Alignment, Bottom Offset, Height) ---
+    // --- Geometry (Width, Horizontal Alignment, Bottom Offset, Height, Navigation Bar Inset) ---
 
     private fun applyKeyboardFrameGeometry() {
         val outer = outerRoot ?: return
@@ -725,7 +832,17 @@ class ImeService : InputMethodService() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             gravity,
         )
-        outer.setPadding(0, 0, 0, navBottomInsetPx + dp(prefs.bottomOffsetDp))
+
+        val fallbackInset = if (navBottomInsetPx == 0) {
+            window?.window?.decorView?.let { decor ->
+                ViewCompat.getRootWindowInsets(decor)
+                    ?.getInsets(WindowInsetsCompat.Type.navigationBars())
+                    ?.bottom
+            } ?: 0
+        } else {
+            navBottomInsetPx
+        }
+        outer.setPadding(0, 0, 0, fallbackInset + dp(prefs.bottomOffsetDp))
         bodyHost?.layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             resolveBodyHeightPx(),
@@ -733,9 +850,19 @@ class ImeService : InputMethodService() {
     }
 
     private fun refreshFullUi() {
-        outerRoot?.setBackgroundColor(theme.background)
-        keyboardFrame?.setBackgroundColor(theme.background)
-        topBarHost?.setBackgroundColor(theme.toolbarBackground)
+        val soundOn = prefs.keySoundEnabled
+        outerRoot?.apply {
+            isSoundEffectsEnabled = soundOn
+            setBackgroundColor(theme.background)
+        }
+        keyboardFrame?.apply {
+            isSoundEffectsEnabled = soundOn
+            setBackgroundColor(theme.background)
+        }
+        topBarHost?.apply {
+            isSoundEffectsEnabled = soundOn
+            setBackgroundColor(theme.toolbarBackground)
+        }
         applyKeyboardFrameGeometry()
         updateToolbarTints()
         renderBodyPanel()
@@ -826,6 +953,20 @@ class ImeService : InputMethodService() {
                         currentInputConnection?.commitText(emoji, 1)
                     }
 
+                    override fun onStickerSelected(sticker: BanglaSticker) {
+                        commitPendingComposing()
+                        currentInputConnection?.finishComposingText()
+                        val result = StickerSender.sendSticker(
+                            context = this@ImeService,
+                            editorInfo = currentInputEditorInfo,
+                            ic = currentInputConnection,
+                            sticker = sticker,
+                        )
+                        if (result == StickerSender.SendResult.SENT_IMAGE) {
+                            showTransientMessage("🎭 স্টিকার পাঠানো হয়েছে", 1300L)
+                        }
+                    }
+
                     override fun onBackspace() = performBackspace()
                     override fun onClose() {
                         panelMode = PanelMode.KEYS
@@ -846,11 +987,13 @@ class ImeService : InputMethodService() {
             theme = theme,
             fontScalePercent = prefs.keyFontScalePercent,
             boldLabels = prefs.boldKeyLabels,
+            keySoundEnabled = prefs.keySoundEnabled,
             spacebarSwipeAction = prefs.spacebarSwipeAction,
             scope = serviceScope,
             listener = object : KeyGridListener {
                 override fun onKeyTap(spec: KeySpec) = handleKeyTap(spec)
                 override fun onKeyLongPress(spec: KeySpec) = handleKeyLongPress(spec)
+                override fun onBackspaceWord() = performBackspaceWord()
                 override fun onSpaceModeSwipe(forward: Boolean) = cycleTypingMode(forward)
                 override fun onSpaceCursorSlide(steps: Int) {
                     commitPendingComposing()
@@ -872,6 +1015,7 @@ class ImeService : InputMethodService() {
             isCapsLocked = isCapsLocked,
             showNumberRow = prefs.showNumberRow,
             actionLabel = resolveActionLabel(),
+            banglaDigitsActive = banglaDigitsActive,
         )
         grid.setRows(rows)
         return grid
@@ -884,11 +1028,24 @@ class ImeService : InputMethodService() {
             KeyAction.BACKSPACE -> performBackspace()
             KeyAction.SYMBOLS_TOGGLE -> {
                 commitPendingComposing()
-                keyLayer = if (keyLayer == KeyLayer.LETTERS) KeyLayer.SYMBOLS_1 else KeyLayer.LETTERS
+                keyLayer = if (keyLayer == KeyLayer.LETTERS || keyLayer == KeyLayer.VOWELS) {
+                    KeyLayer.SYMBOLS_1
+                } else {
+                    KeyLayer.LETTERS
+                }
                 renderBodyPanel()
             }
             KeyAction.SYMBOLS_PAGE -> {
                 keyLayer = if (keyLayer == KeyLayer.SYMBOLS_1) KeyLayer.SYMBOLS_2 else KeyLayer.SYMBOLS_1
+                renderBodyPanel()
+            }
+            KeyAction.NUMPAD_OPEN -> {
+                commitPendingComposing()
+                keyLayer = KeyLayer.NUMPAD
+                renderBodyPanel()
+            }
+            KeyAction.DIGIT_SCRIPT_TOGGLE -> {
+                banglaDigitsActive = !banglaDigitsActive
                 renderBodyPanel()
             }
             KeyAction.VOWELS_TOGGLE -> {
@@ -904,6 +1061,7 @@ class ImeService : InputMethodService() {
             }
             KeyAction.SPACE -> handleSpace()
             KeyAction.ENTER -> performEditorActionOrEnter()
+            KeyAction.FORCE_NEWLINE -> performForceNewline()
             KeyAction.EDIT_COPY,
             KeyAction.EDIT_CUT,
             KeyAction.EDIT_PASTE,
@@ -947,9 +1105,15 @@ class ImeService : InputMethodService() {
 
     private fun onKeyChar(ch: String, directCommit: Boolean) {
         val ic = currentInputConnection ?: return
-        if (prefs.typingMode == KeyboardPreferences.MODE_AVRO && !directCommit && keyLayer == KeyLayer.LETTERS) {
+        val isAutoCommitPunctuation = ch.length == 1 && ch[0] in PUNCTUATION_AUTO_COMMIT
+        if (prefs.typingMode == KeyboardPreferences.MODE_AVRO &&
+            !directCommit &&
+            !isAutoCommitPunctuation &&
+            keyLayer == KeyLayer.LETTERS
+        ) {
             composingRaw.append(ch)
-            ic.setComposingText(BanglaPhoneticEngine.transliterate(composingRaw.toString()), 1)
+            val slot1 = BanglaPhoneticEngine.transliterate(composingRaw.toString())
+            ic.setComposingText(slot1, 1)
             refreshCenterStrip()
         } else {
             commitPendingComposing()
@@ -964,7 +1128,8 @@ class ImeService : InputMethodService() {
     private fun handleSpace() {
         val ic = currentInputConnection ?: return
         if (composingRaw.isNotEmpty()) {
-            ic.commitText("${BanglaPhoneticEngine.transliterate(composingRaw.toString())} ", 1)
+            val slot1 = BanglaPhoneticEngine.transliterate(composingRaw.toString())
+            ic.commitText("$slot1 ", 1)
             composingRaw.setLength(0)
             refreshCenterStrip()
         } else {
@@ -972,37 +1137,92 @@ class ImeService : InputMethodService() {
         }
     }
 
+    // --- Smooth 3-Stage Backspace (Grapheme Cluster + Whole Word) ---
+
     private fun performBackspace() {
         val ic = currentInputConnection ?: return
         if (composingRaw.isNotEmpty()) {
             composingRaw.deleteCharAt(composingRaw.length - 1)
-            val next = if (composingRaw.isEmpty()) "" else BanglaPhoneticEngine.transliterate(composingRaw.toString())
+            val next = if (composingRaw.isEmpty()) {
+                ""
+            } else {
+                BanglaPhoneticEngine.transliterate(composingRaw.toString())
+            }
             ic.setComposingText(next, 1)
             refreshCenterStrip()
-        } else {
-            val selected = ic.getSelectedText(0)
-            if (!selected.isNullOrEmpty()) {
-                ic.commitText("", 1)
-            } else {
-                ic.deleteSurroundingText(1, 0)
-            }
+            return
         }
+
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+            return
+        }
+
+        val before = ic.getTextBeforeCursor(16, 0)?.toString().orEmpty()
+        if (before.isEmpty()) {
+            ic.deleteSurroundingText(1, 0)
+            return
+        }
+        val deleteCount = lastGraphemeLength(before)
+        ic.deleteSurroundingText(deleteCount, 0)
     }
+
+    private fun performBackspaceWord() {
+        val ic = currentInputConnection ?: return
+        if (composingRaw.isNotEmpty()) {
+            composingRaw.setLength(0)
+            ic.setComposingText("", 1)
+            refreshCenterStrip()
+            return
+        }
+
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+            return
+        }
+
+        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return
+
+        var idx = before.length
+        while (idx > 0 && before[idx - 1].isWhitespace()) {
+            idx--
+        }
+        while (idx > 0 && !before[idx - 1].isWhitespace()) {
+            idx--
+        }
+        val deleteCount = (before.length - idx).coerceAtLeast(lastGraphemeLength(before))
+        ic.deleteSurroundingText(deleteCount, 0)
+    }
+
+    private fun lastGraphemeLength(text: String): Int {
+        if (text.isEmpty()) return 0
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        val end = iterator.last()
+        val prev = iterator.previous()
+        return if (prev == BreakIterator.DONE) 1 else (end - prev).coerceAtLeast(1)
+    }
+
+    // --- Rock-Solid Direct Paste (V) & Editing Shortcuts (C, X, A, Z) ---
 
     private fun performEditAction(action: KeyAction) {
         val ic = currentInputConnection ?: return
         commitPendingComposing()
+        ic.finishComposingText()
+
         when (action) {
             KeyAction.EDIT_PASTE -> {
-                val handled = ic.performContextMenuAction(android.R.id.paste)
-                if (!handled) {
-                    val clip = runCatching {
-                        clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
-                            ?.getItemAt(0)?.coerceToText(this)?.toString()
-                    }.getOrNull().orEmpty()
-                    if (clip.isNotEmpty()) {
-                        ic.commitText(clip, 1)
-                    }
+                val clipText = resolveBestClipboardText()
+                if (!clipText.isNullOrEmpty()) {
+                    ic.commitText(clipText, 1)
+                    showTransientMessage("পেস্ট হয়েছে", 1300L)
+                } else if (ic.performContextMenuAction(android.R.id.paste)) {
+                    showTransientMessage("পেস্ট হয়েছে", 1300L)
+                } else {
+                    showTransientMessage("ক্লিপবোর্ড খালি", 1300L)
                 }
             }
             KeyAction.EDIT_COPY -> {
@@ -1010,6 +1230,7 @@ class ImeService : InputMethodService() {
                 if (selected.isNotEmpty()) {
                     ic.performContextMenuAction(android.R.id.copy)
                     clipboardManager?.setPrimaryClip(ClipData.newPlainText("Copied", selected))
+                    saveClipToVault(selected)
                     showTransientMessage("কপি হয়েছে", 1300L)
                 } else {
                     val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
@@ -1019,6 +1240,7 @@ class ImeService : InputMethodService() {
                     val word = (leftWord + rightWord).trim()
                     if (word.isNotEmpty()) {
                         clipboardManager?.setPrimaryClip(ClipData.newPlainText("Word", word))
+                        saveClipToVault(word)
                         showTransientMessage("কপি হয়েছে: $word", 1400L)
                     } else {
                         showTransientMessage("কপি করার শব্দ নেই", 1200L)
@@ -1026,7 +1248,15 @@ class ImeService : InputMethodService() {
                 }
             }
             KeyAction.EDIT_CUT -> {
-                ic.performContextMenuAction(android.R.id.cut)
+                val selected = ic.getSelectedText(0)?.toString().orEmpty()
+                val handled = ic.performContextMenuAction(android.R.id.cut)
+                if (selected.isNotEmpty()) {
+                    clipboardManager?.setPrimaryClip(ClipData.newPlainText("Cut", selected))
+                    saveClipToVault(selected)
+                    if (!handled) {
+                        ic.commitText("", 1)
+                    }
+                }
                 showTransientMessage("কাট হয়েছে", 1100L)
             }
             KeyAction.EDIT_SELECT_ALL -> {
@@ -1040,9 +1270,19 @@ class ImeService : InputMethodService() {
                     ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON))
                     ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON))
                 }
+                showTransientMessage("আনডু", 900L)
             }
             else -> Unit
         }
+    }
+
+    private fun resolveBestClipboardText(): String? {
+        val systemText = runCatching {
+            clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()
+        }.getOrNull()
+        if (!systemText.isNullOrEmpty()) return systemText
+        return clipItems.firstOrNull()?.content?.takeIf { it.isNotEmpty() }
     }
 
     private fun sendCursorKey(keyCode: Int, selecting: Boolean) {
@@ -1057,6 +1297,7 @@ class ImeService : InputMethodService() {
         commitPendingComposing()
         prefs.cycleTypingMode(forward)
         keyLayer = KeyLayer.LETTERS
+        banglaDigitsActive = prefs.isBanglaMode
         isShifted = false
         isCapsLocked = false
         voiceLocaleChip?.text = voiceController.currentLocale()
@@ -1072,22 +1313,48 @@ class ImeService : InputMethodService() {
         refreshCenterStrip()
     }
 
+    // --- Working Multi-Line Enter / Newline (↵) Key ---
+
+    private fun shouldInsertNewline(info: EditorInfo?): Boolean {
+        if (info == null) return true
+        val isMultiLine = (info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        val noEnterAction = (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        return isMultiLine ||
+            noEnterAction ||
+            action == EditorInfo.IME_ACTION_NONE ||
+            action == EditorInfo.IME_ACTION_UNSPECIFIED
+    }
+
     private fun performEditorActionOrEnter() {
         val ic = currentInputConnection ?: return
         commitPendingComposing()
-        val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
-            ?: EditorInfo.IME_ACTION_UNSPECIFIED
-        if (action != EditorInfo.IME_ACTION_NONE &&
-            action != EditorInfo.IME_ACTION_UNSPECIFIED &&
-            ic.performEditorAction(action)
-        ) {
+        ic.finishComposingText()
+
+        val info = currentInputEditorInfo
+        if (shouldInsertNewline(info)) {
+            ic.commitText("\n", 1)
             return
         }
-        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+
+        val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
+            ?: EditorInfo.IME_ACTION_UNSPECIFIED
+        if (!ic.performEditorAction(action)) {
+            ic.commitText("\n", 1)
+        }
     }
 
-    private fun resolveActionLabel(): String =
-        when (currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)) {
+    private fun performForceNewline() {
+        val ic = currentInputConnection ?: return
+        commitPendingComposing()
+        ic.finishComposingText()
+        ic.commitText("\n", 1)
+    }
+
+    private fun resolveActionLabel(): String {
+        val info = currentInputEditorInfo
+        if (shouldInsertNewline(info)) return "↵"
+        return when (info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)) {
             EditorInfo.IME_ACTION_SEARCH -> "খুঁজুন"
             EditorInfo.IME_ACTION_SEND -> "➤"
             EditorInfo.IME_ACTION_GO -> "➜"
@@ -1095,12 +1362,14 @@ class ImeService : InputMethodService() {
             EditorInfo.IME_ACTION_DONE -> "✓"
             else -> "↵"
         }
+    }
 
     // --- Inline Clipboard Panel (Room + TTL + Pin) ---
 
     private fun buildClipboardPanel(): View {
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1139,6 +1408,7 @@ class ImeService : InputMethodService() {
         val adapter = ClipboardAdapter(
             onPaste = { clip ->
                 commitPendingComposing()
+                currentInputConnection?.finishComposingText()
                 currentInputConnection?.commitText(clip.content, 1)
                 panelMode = PanelMode.KEYS
                 updateToolbarTints()
@@ -1170,6 +1440,7 @@ class ImeService : InputMethodService() {
         TextView(this).apply {
             text = label
             gravity = Gravity.CENTER
+            isSoundEffectsEnabled = prefs.keySoundEnabled
             setPadding(dp(10), dp(4), dp(10), dp(4))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
@@ -1194,12 +1465,31 @@ class ImeService : InputMethodService() {
                 ?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
         }.getOrNull().orEmpty()
         if (text.isEmpty() || text.length > 4000) return
+
+        val isFresh = text != lastCapturedClipText
+        lastCapturedClipText = text
+        if (isFresh) {
+            quickPasteText = text
+            quickPasteExpiresAtMs = System.currentTimeMillis() + QUICK_PASTE_TTL_MS
+            mainHandler.removeCallbacks(expireQuickPasteRunnable)
+            mainHandler.postDelayed(expireQuickPasteRunnable, QUICK_PASTE_TTL_MS)
+            refreshCenterStrip()
+        }
+
+        saveClipToVault(text)
+    }
+
+    private fun saveClipToVault(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 4000) return
         serviceScope.launch(Dispatchers.IO) {
-            val existing = clipboardDao.findByContent(text)
+            val existing = clipboardDao.findByContent(trimmed)
             if (existing != null) {
                 clipboardDao.insert(existing.copy(createdAt = System.currentTimeMillis()))
             } else {
-                clipboardDao.insert(ClipboardItem(content = text, createdAt = System.currentTimeMillis(), isPinned = false))
+                clipboardDao.insert(
+                    ClipboardItem(content = trimmed, createdAt = System.currentTimeMillis(), isPinned = false),
+                )
             }
         }
     }
@@ -1238,6 +1528,7 @@ class ImeService : InputMethodService() {
             val row = LinearLayout(parent.context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isSoundEffectsEnabled = prefs.keySoundEnabled
                 setPadding(dp(10), dp(6), dp(6), dp(6))
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1246,6 +1537,7 @@ class ImeService : InputMethodService() {
             }
             val textCol = LinearLayout(parent.context).apply {
                 orientation = LinearLayout.VERTICAL
+                isSoundEffectsEnabled = prefs.keySoundEnabled
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val bodyTv = TextView(parent.context).apply {
@@ -1262,6 +1554,7 @@ class ImeService : InputMethodService() {
 
             val pinBtn = TextView(parent.context).apply {
                 gravity = Gravity.CENTER
+                isSoundEffectsEnabled = prefs.keySoundEnabled
                 minWidth = dp(42)
                 minHeight = dp(42)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -1271,6 +1564,7 @@ class ImeService : InputMethodService() {
                 setImageResource(R.drawable.ic_kb_close)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 contentDescription = "Delete clip"
+                isSoundEffectsEnabled = prefs.keySoundEnabled
                 setPadding(dp(10), dp(10), dp(10), dp(10))
                 layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             }
@@ -1323,5 +1617,10 @@ class ImeService : InputMethodService() {
             val pinBtn: TextView,
             val delBtn: ImageView,
         ) : RecyclerView.ViewHolder(row)
+    }
+
+    companion object {
+        private const val QUICK_PASTE_TTL_MS = 60_000L
+        private val PUNCTUATION_AUTO_COMMIT = setOf('.', '।', ',', '?', '!', ';', ':')
     }
 }

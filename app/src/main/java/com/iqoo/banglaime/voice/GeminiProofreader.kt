@@ -13,7 +13,8 @@ import org.json.JSONObject
 
 object GeminiProofreader {
 
-    private const val TIMEOUT_MS = 4_000
+    private const val CONNECT_TIMEOUT_MS = 8_000
+    private const val READ_TIMEOUT_MS = 12_000
     private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
     private val COMMON_STT_FIXES: List<Pair<Regex, String>> = listOf(
@@ -55,74 +56,101 @@ object GeminiProofreader {
         }
         val model = prefs.geminiModel.trim().ifEmpty { KeyboardPreferences.DEFAULT_GEMINI_MODEL }
 
+        val prompt = buildString {
+            append("You are an expert Bangla and English proofreader for a mobile keyboard. ")
+            append("Fix ONLY spelling mistakes, Bangla juktoborno errors, colloquial phonetic typos, and punctuation. ")
+            append("Keep the exact original meaning, language mix, and tone. ")
+            append("Do NOT translate, do NOT add explanations, do NOT wrap in quotes or markdown. ")
+            append("Output ONLY the corrected text.\n\n")
+            append("Input:\n")
+            append(cleanedInput)
+        }
+
+        val parts = JSONArray().put(JSONObject().apply { put("text", prompt) })
+
         return withContext(Dispatchers.IO) {
             runCatching {
-                val encodedKey = URLEncoder.encode(apiKey, Charsets.UTF_8.name())
-                val endpoint = "$GEMINI_BASE_URL/$model:generateContent?key=$encodedKey"
-                val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    doInput = true
-                    useCaches = false
-                    connectTimeout = TIMEOUT_MS
-                    readTimeout = TIMEOUT_MS
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                }
-
-                val prompt = buildString {
-                    append("You are an expert Bangla and English proofreader for a mobile keyboard. ")
-                    append("Fix ONLY spelling mistakes, Bangla juktoborno errors, colloquial phonetic typos, and punctuation. ")
-                    append("Keep the exact original meaning, language mix, and tone. ")
-                    append("Do NOT translate, do NOT add explanations, do NOT wrap in quotes or markdown. ")
-                    append("Output ONLY the corrected text.\n\n")
-                    append("Input:\n")
-                    append(cleanedInput)
-                }
-
-                val payload = JSONObject().apply {
-                    put(
-                        "contents",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("role", "user")
-                                put(
-                                    "parts",
-                                    JSONArray().put(
-                                        JSONObject().apply { put("text", prompt) },
-                                    ),
-                                )
-                            },
-                        ),
-                    )
-                    put(
-                        "generationConfig",
-                        JSONObject().apply {
-                            put("temperature", 0.1)
-                            put("maxOutputTokens", 512)
-                        },
-                    )
-                }
-
-                try {
-                    connection.outputStream.use { os ->
-                        os.write(payload.toString().toByteArray(Charsets.UTF_8))
-                        os.flush()
-                    }
-
-                    val code = connection.responseCode
-                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                    val body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
-                    if (code !in 200..299) {
-                        throw IllegalStateException("Gemini HTTP $code")
-                    }
-
-                    val parsed = extractCandidateText(body)
-                    if (parsed.isBlank()) cleanedInput else parsed
-                } finally {
-                    connection.disconnect()
-                }
+                val body = postGenerateContent(
+                    model = model,
+                    apiKey = apiKey,
+                    parts = parts,
+                    includeThinkingConfig = true,
+                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = READ_TIMEOUT_MS,
+                )
+                val parsed = extractCandidateText(body)
+                if (parsed.isBlank()) cleanedInput else parsed
             }
         }
+    }
+
+    internal fun postGenerateContent(
+        model: String,
+        apiKey: String,
+        parts: JSONArray,
+        includeThinkingConfig: Boolean,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): String {
+        val encodedKey = URLEncoder.encode(apiKey, Charsets.UTF_8.name())
+        val endpoint = "$GEMINI_BASE_URL/$model:generateContent?key=$encodedKey"
+
+        fun executeRequest(withThinking: Boolean): Pair<Int, String> {
+            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                doInput = true
+                useCaches = false
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+
+            val genConfig = JSONObject().apply {
+                put("temperature", 0.1)
+                put("maxOutputTokens", 512)
+                if (withThinking) {
+                    put("thinkingConfig", JSONObject().apply { put("thinkingBudget", 0) })
+                }
+            }
+
+            val payload = JSONObject().apply {
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("parts", parts)
+                        },
+                    ),
+                )
+                put("generationConfig", genConfig)
+            }
+
+            try {
+                connection.outputStream.use { os ->
+                    os.write(payload.toString().toByteArray(Charsets.UTF_8))
+                    os.flush()
+                }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
+                return code to body
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+        val (code, body) = executeRequest(withThinking = includeThinkingConfig)
+        if (code == 400 && includeThinkingConfig) {
+            val (retryCode, retryBody) = executeRequest(withThinking = false)
+            if (retryCode in 200..299) return retryBody
+            throw IllegalStateException("Gemini HTTP $retryCode")
+        }
+        if (code !in 200..299) {
+            throw IllegalStateException("Gemini HTTP $code")
+        }
+        return body
     }
 
     internal fun extractCandidateText(jsonBody: String): String {
@@ -132,7 +160,10 @@ object GeminiProofreader {
         val parts = first.optJSONObject("content")?.optJSONArray("parts") ?: return ""
         val sb = StringBuilder()
         for (i in 0 until parts.length()) {
-            val partText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+            val part = parts.optJSONObject(i) ?: continue
+            // Skip Gemini 2.5 thinking/thought blocks cleanly
+            if (part.optBoolean("thought", false)) continue
+            val partText = part.optString("text", "")
             if (partText.isNotEmpty()) sb.append(partText)
         }
         return sb.toString()

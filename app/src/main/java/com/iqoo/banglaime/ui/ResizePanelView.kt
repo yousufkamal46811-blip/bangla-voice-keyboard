@@ -141,6 +141,24 @@ class ResizePanelView(
         )
         body.addView(toggleRow)
 
+        val soundRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        soundRow.addView(
+            createToggleChip(
+                labelOn = "কী সাউন্ড: ON",
+                labelOff = "কী সাউন্ড: OFF",
+                initial = prefs.keySoundEnabled,
+            ) { checked ->
+                prefs.keySoundEnabled = checked
+                listener.onLayoutConfigChanged()
+            },
+        )
+        body.addView(soundRow)
+
         // Spacebar swipe behavior
         body.addView(buildSectionLabel("স্পেসবার সোয়াইপ"))
         val swipeRow = LinearLayout(context).apply {

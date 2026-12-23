@@ -41,6 +41,7 @@ data class SetupUiState(
     val bottomOffsetDp: Int = KeyboardPreferences.DEFAULT_BOTTOM_OFFSET_DP,
     val keyFontScalePercent: Int = KeyboardPreferences.DEFAULT_FONT_SCALE_PERCENT,
     val boldKeyLabels: Boolean = false,
+    val keySoundEnabled: Boolean = false,
     val showNumberRow: Boolean = false,
     val themeMode: String = KeyboardPreferences.THEME_DARK,
     val clipboardTtlMinutes: Int = KeyboardPreferences.DEFAULT_CLIPBOARD_TTL_MINUTES,
@@ -95,6 +96,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
             bottomOffsetDp = prefs.bottomOffsetDp,
             keyFontScalePercent = prefs.keyFontScalePercent,
             boldKeyLabels = prefs.boldKeyLabels,
+            keySoundEnabled = prefs.keySoundEnabled,
             showNumberRow = prefs.showNumberRow,
             themeMode = prefs.themeMode,
             clipboardTtlMinutes = prefs.clipboardTtlMinutes,
@@ -207,6 +209,11 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(boldKeyLabels = bold) }
     }
 
+    fun setKeySoundEnabled(enabled: Boolean) {
+        prefs.keySoundEnabled = enabled
+        _uiState.update { it.copy(keySoundEnabled = enabled) }
+    }
+
     fun setThemeMode(mode: String) {
         prefs.themeMode = mode
         _uiState.update { it.copy(themeMode = prefs.themeMode) }
@@ -253,6 +260,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
                 bottomOffsetDp = prefs.bottomOffsetDp,
                 keyFontScalePercent = prefs.keyFontScalePercent,
                 boldKeyLabels = prefs.boldKeyLabels,
+                keySoundEnabled = prefs.keySoundEnabled,
                 showNumberRow = prefs.showNumberRow,
                 themeMode = prefs.themeMode,
                 spacebarSwipeAction = prefs.spacebarSwipeAction,
@@ -294,11 +302,15 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
     fun saveGeminiConfig(model: String, apiKey: String) {
         prefs.geminiModel = model
         prefs.geminiApiKey = apiKey
+        if (prefs.geminiApiKey.isNotBlank() && prefs.sttApiKey.isBlank()) {
+            prefs.sttProvider = KeyboardPreferences.PROVIDER_GEMINI
+        }
         _uiState.update {
             it.copy(
                 geminiModel = prefs.geminiModel,
                 geminiApiKey = prefs.geminiApiKey,
-                statusBanner = "Gemini AI proofreader settings saved",
+                sttProvider = prefs.sttProvider,
+                statusBanner = "Gemini Direct Audio & Proofreader settings saved",
             )
         }
     }

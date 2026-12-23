@@ -260,6 +260,7 @@ private fun SetupCompanionScreen(
                                 onSetSpacebarSwipeAction = viewModel::setSpacebarSwipeAction,
                                 onSetShowNumberRow = viewModel::setShowNumberRow,
                                 onSetBoldKeyLabels = viewModel::setBoldKeyLabels,
+                                onSetKeySoundEnabled = viewModel::setKeySoundEnabled,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetPortraitHeight = viewModel::setPortraitHeight,
                                 onSetLandscapeHeight = viewModel::setLandscapeHeight,

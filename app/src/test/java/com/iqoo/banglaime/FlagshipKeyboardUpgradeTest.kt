@@ -4,13 +4,42 @@ import com.iqoo.banglaime.ime.KeyAction
 import com.iqoo.banglaime.ime.KeyLayer
 import com.iqoo.banglaime.ime.KeyboardLayoutBuilder
 import com.iqoo.banglaime.ime.KeyboardLayouts
+import com.iqoo.banglaime.phonetic.AvroSmartDictionary
+import com.iqoo.banglaime.phonetic.BanglaPhoneticEngine
 import com.iqoo.banglaime.prefs.KeyboardPreferences
+import com.iqoo.banglaime.ui.EmojiPanelView
+import com.iqoo.banglaime.ui.StickerSender
 import com.iqoo.banglaime.voice.GeminiProofreader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class FlagshipKeyboardUpgradeTest {
+
+    @Test
+    fun smartAvroTransliteratesExactTargetSentenceAndSuffixes() {
+        val sentence = BanglaPhoneticEngine.transliterate("amar kache takar kono kichu nai")
+        assertEquals("আমার কাছে টাকার কোনো কিছু নাই", sentence)
+
+        // Suffix stemmer & verb endings
+        assertEquals("টাকার", BanglaPhoneticEngine.transliterate("takar"))
+        assertEquals("মানুষের", BanglaPhoneticEngine.transliterate("manusher"))
+        assertEquals("বাড়িটা", BanglaPhoneticEngine.transliterate("barita"))
+        assertEquals("করছি", BanglaPhoneticEngine.transliterate("korchi"))
+        assertEquals("বলছে", BanglaPhoneticEngine.transliterate("bolche"))
+        assertEquals("গেছিল", BanglaPhoneticEngine.transliterate("gechilo"))
+
+        // Slot 1 smart, Slot 2 literal, Slot 3 English raw
+        val suggestions = BanglaPhoneticEngine.suggest("kache")
+        assertEquals("কাছে", suggestions[0])
+        assertTrue(suggestions.contains("kache"))
+        assertTrue(AvroSmartDictionary.size() >= 150)
+    }
 
     @Test
     fun probhatLayoutHasExactRowCountsAndLongPressHints() {
@@ -21,6 +50,7 @@ class FlagshipKeyboardUpgradeTest {
             isCapsLocked = false,
             showNumberRow = false,
             actionLabel = "↵",
+            banglaDigitsActive = true,
         )
         assertEquals(4, rows.size)
         assertEquals(12, rows[0].keys.size)
@@ -36,48 +66,127 @@ class FlagshipKeyboardUpgradeTest {
     }
 
     @Test
-    fun avroAndEnglishHaveEditingShortcutsAndDigitLongPress() {
-        val avroRows = KeyboardLayoutBuilder.buildRows(
+    fun editingShortcutsWorkCaseInsensitivelyWhenShiftedAndEnterLongPressForcesNewline() {
+        val shiftedAvroRows = KeyboardLayoutBuilder.buildRows(
             typingMode = KeyboardPreferences.MODE_AVRO,
             keyLayer = KeyLayer.LETTERS,
-            isShifted = false,
+            isShifted = true,
             isCapsLocked = false,
             showNumberRow = false,
-            actionLabel = "↵",
+            actionLabel = "➤",
+            banglaDigitsActive = true,
         )
-        assertEquals("১", avroRows[0].keys[0].longPressText) // q -> ১
-        assertEquals(KeyAction.EDIT_SELECT_ALL, avroRows[1].keys[0].longPressAction) // a -> Select All
-        assertEquals(KeyAction.EDIT_UNDO, avroRows[2].keys[1].longPressAction) // z -> Undo
-        assertEquals(KeyAction.EDIT_CUT, avroRows[2].keys[2].longPressAction) // x -> Cut
-        assertEquals(KeyAction.EDIT_COPY, avroRows[2].keys[3].longPressAction) // c -> Copy
-        assertEquals(KeyAction.EDIT_PASTE, avroRows[2].keys[4].longPressAction) // v -> Paste
-        assertEquals("◀  অভ্র  ▶", avroRows[3].keys.first { it.isSpacebar }.primaryLabel)
+        assertEquals("১", shiftedAvroRows[0].keys[0].longPressText) // Q -> ১
+        assertEquals(KeyAction.EDIT_SELECT_ALL, shiftedAvroRows[1].keys[0].longPressAction) // A
+        assertEquals(KeyAction.EDIT_UNDO, shiftedAvroRows[2].keys[1].longPressAction) // Z
+        assertEquals(KeyAction.EDIT_CUT, shiftedAvroRows[2].keys[2].longPressAction) // X
+        assertEquals(KeyAction.EDIT_COPY, shiftedAvroRows[2].keys[3].longPressAction) // C
+        assertEquals(KeyAction.EDIT_PASTE, shiftedAvroRows[2].keys[4].longPressAction) // V
 
-        val enRows = KeyboardLayoutBuilder.buildRows(
+        val enterKey = shiftedAvroRows[3].keys.last()
+        assertEquals(KeyAction.ENTER, enterKey.action)
+        assertEquals(KeyAction.FORCE_NEWLINE, enterKey.longPressAction)
+
+        val shiftedEnRows = KeyboardLayoutBuilder.buildRows(
             typingMode = KeyboardPreferences.MODE_ENGLISH,
             keyLayer = KeyLayer.LETTERS,
-            isShifted = false,
-            isCapsLocked = false,
+            isShifted = true,
+            isCapsLocked = true,
             showNumberRow = false,
-            actionLabel = "↵",
+            actionLabel = "✓",
+            banglaDigitsActive = false,
         )
-        assertEquals("1", enRows[0].keys[0].longPressText) // q -> 1
-        assertEquals(KeyAction.EDIT_PASTE, enRows[2].keys[4].longPressAction) // v -> Paste
-        assertEquals("◀  English  ▶", enRows[3].keys.first { it.isSpacebar }.primaryLabel)
+        assertEquals("1", shiftedEnRows[0].keys[0].longPressText)
+        assertEquals(KeyAction.EDIT_PASTE, shiftedEnRows[2].keys[4].longPressAction)
+        assertEquals(KeyAction.FORCE_NEWLINE, shiftedEnRows[3].keys.last().longPressAction)
     }
 
     @Test
-    fun voiceTextNormalizerFixesBanglaPunctuationAndArtifacts() {
+    fun numpadAndTwoPageSymbolsBuildCorrectly() {
+        val numpadBangla = KeyboardLayoutBuilder.buildRows(
+            typingMode = KeyboardPreferences.MODE_AVRO,
+            keyLayer = KeyLayer.NUMPAD,
+            isShifted = false,
+            isCapsLocked = false,
+            showNumberRow = false,
+            actionLabel = "↵",
+            banglaDigitsActive = true,
+        )
+        assertEquals(4, numpadBangla.size)
+        assertEquals("১", numpadBangla[0].keys[1].primaryLabel)
+        assertEquals("০", numpadBangla[3].keys[3].primaryLabel)
+        assertEquals(KeyAction.DIGIT_SCRIPT_TOGGLE, numpadBangla[3].keys[1].action)
+
+        val numpadEnglish = KeyboardLayoutBuilder.buildRows(
+            typingMode = KeyboardPreferences.MODE_ENGLISH,
+            keyLayer = KeyLayer.NUMPAD,
+            isShifted = false,
+            isCapsLocked = false,
+            showNumberRow = false,
+            actionLabel = "✓",
+            banglaDigitsActive = false,
+        )
+        assertEquals("1", numpadEnglish[0].keys[1].primaryLabel)
+        assertEquals("0", numpadEnglish[3].keys[3].primaryLabel)
+
+        val sym1 = KeyboardLayoutBuilder.buildRows(
+            typingMode = KeyboardPreferences.MODE_AVRO,
+            keyLayer = KeyLayer.SYMBOLS_1,
+            isShifted = false,
+            isCapsLocked = false,
+            showNumberRow = false,
+            actionLabel = "↵",
+            banglaDigitsActive = true,
+        )
+        assertEquals("৳", sym1[1].keys[2].primaryLabel)
+        assertTrue(sym1[3].keys.any { it.action == KeyAction.NUMPAD_OPEN })
+        assertTrue(sym1[3].keys.any { it.action == KeyAction.DIGIT_SCRIPT_TOGGLE })
+        assertTrue(sym1[2].keys.any { it.action == KeyAction.SYMBOLS_PAGE })
+
+        val sym2 = KeyboardLayoutBuilder.buildRows(
+            typingMode = KeyboardPreferences.MODE_AVRO,
+            keyLayer = KeyLayer.SYMBOLS_2,
+            isShifted = false,
+            isCapsLocked = false,
+            showNumberRow = false,
+            actionLabel = "↵",
+            banglaDigitsActive = false,
+        )
+        assertEquals("~", sym2[0].keys[0].primaryLabel)
+        assertEquals("€", sym2[1].keys[1].primaryLabel)
+    }
+
+    @Test
+    fun geminiProofreaderSkipsThinkingPartsAndNormalizesBangla() {
+        val rawJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "text": "internal chain of thought", "thought": true },
+                      { "text": "আমি বাড়ি যাচ্ছি।" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals("আমি বাড়ি যাচ্ছি।", GeminiProofreader.extractCandidateText(rawJson))
+
         val normalized = GeminiProofreader.normalizeBanglaVoiceText("আমি   বাড়ি যা চ্ছি ।")
         assertEquals("আমি বাড়ি যাচ্ছি।", normalized)
     }
 
     @Test
-    fun providerNormalizationHandlesUppercaseWhisper() {
+    fun providerNormalizationAndStickersAreComplete() {
+        assertEquals(KeyboardPreferences.PROVIDER_GEMINI, KeyboardPreferences.normalizeProvider("GEMINI"))
+        assertEquals(KeyboardPreferences.PROVIDER_GEMINI, KeyboardPreferences.normalizeProvider("gemini"))
         assertEquals(KeyboardPreferences.PROVIDER_WHISPER, KeyboardPreferences.normalizeProvider("WHISPER"))
-        assertEquals(KeyboardPreferences.PROVIDER_WHISPER, KeyboardPreferences.normalizeProvider("whisper"))
         assertEquals(KeyboardPreferences.PROVIDER_ANDROID, KeyboardPreferences.normalizeProvider("ANDROID"))
         assertEquals(KeyboardPreferences.PROVIDER_GOOGLE_STT, KeyboardPreferences.normalizeProvider("GOOGLE_STT"))
         assertTrue(KeyboardLayouts.PROBHAT_ROW_1.size == 12)
+        assertTrue(StickerSender.STICKERS.size >= 16)
+        assertTrue(EmojiPanelView.VIRAL_COMBOS_AND_KAOMOJI.size >= 18)
     }
 }

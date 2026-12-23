@@ -2,7 +2,9 @@ package com.iqoo.banglaime.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -26,6 +28,7 @@ import kotlinx.coroutines.launch
 
 interface EmojiPanelListener {
     fun onEmojiSelected(emoji: String)
+    fun onStickerSelected(sticker: BanglaSticker)
     fun onBackspace()
     fun onClose()
 }
@@ -42,19 +45,29 @@ class EmojiPanelView(
     private enum class Category(val label: String) {
         RECENT("সাম্প্রতিক"),
         VIRAL("ভাইরাল 🔥"),
+        STICKERS("🎭 স্টিকার"),
+        COMBOS("✨ কম্বো"),
         SMILEYS("স্মাইলি"),
         HANDS_HEARTS("হাত ও হার্ট"),
         FOOD_NATURE("প্রকৃতি"),
         SYMBOLS("চিহ্ন"),
     }
 
+    private sealed class GridItem {
+        data class EmojiCell(val value: String) : GridItem()
+        data class ComboCell(val value: String) : GridItem()
+        data class StickerCell(val sticker: BanglaSticker) : GridItem()
+    }
+
     private var selectedCategory = Category.VIRAL
     private val tabButtons = mutableMapOf<Category, TextView>()
-    private val adapter: EmojiAdapter
+    private val gridLayoutManager: GridLayoutManager
+    private val adapter: PanelAdapter
     private var backspaceJob: Job? = null
 
     init {
         orientation = VERTICAL
+        isSoundEffectsEnabled = prefs.keySoundEnabled
         setBackgroundColor(theme.background)
         setPadding(dp(6), dp(4), dp(6), dp(4))
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -72,6 +85,7 @@ class EmojiPanelView(
             val btn = TextView(context).apply {
                 text = cat.label
                 gravity = Gravity.CENTER
+                isSoundEffectsEnabled = prefs.keySoundEnabled
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(10), dp(4), dp(10), dp(4))
@@ -89,16 +103,26 @@ class EmojiPanelView(
         tabScroll.addView(tabRow)
         addView(tabScroll)
 
-        // Emoji grid
-        adapter = EmojiAdapter { emoji ->
-            prefs.recordRecentEmoji(emoji)
-            listener.onEmojiSelected(emoji)
-            if (selectedCategory == Category.RECENT) {
-                refreshEmojis()
-            }
-        }
+        // Multi-type Grid (8-col emojis, 3-col combos/kaomoji, 2-col Bangla sticker cards)
+        gridLayoutManager = GridLayoutManager(context, 8)
+        adapter = PanelAdapter(
+            onEmojiClick = { emoji ->
+                prefs.recordRecentEmoji(emoji)
+                listener.onEmojiSelected(emoji)
+                if (selectedCategory == Category.RECENT) {
+                    refreshItems()
+                }
+            },
+            onComboClick = { combo ->
+                prefs.recordRecentEmoji(combo)
+                listener.onEmojiSelected(combo)
+            },
+            onStickerClick = { sticker ->
+                listener.onStickerSelected(sticker)
+            },
+        )
         val recycler = RecyclerView(context).apply {
-            layoutManager = GridLayoutManager(context, 8)
+            layoutManager = gridLayoutManager
             this.adapter = this@EmojiPanelView.adapter
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
                 topMargin = dp(4)
@@ -117,6 +141,7 @@ class EmojiPanelView(
             TextView(context).apply {
                 text = "ABC / কখগ"
                 gravity = Gravity.CENTER
+                isSoundEffectsEnabled = prefs.keySoundEnabled
                 setTextColor(theme.keyText)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -133,7 +158,6 @@ class EmojiPanelView(
         footer.addView(createRepeatableBackspace())
         addView(footer)
 
-        // Start on Viral/Trending tab (or Recent if user has recents? Viral is showcase default!)
         selectCategory(Category.VIRAL)
     }
 
@@ -152,17 +176,24 @@ class EmojiPanelView(
                 if (active) theme.accentPrimary else theme.keyBackground,
             )
         }
-        refreshEmojis()
+        gridLayoutManager.spanCount = when (category) {
+            Category.STICKERS -> 2
+            Category.COMBOS -> 3
+            else -> 8
+        }
+        refreshItems()
     }
 
-    private fun refreshEmojis() {
-        val list = when (selectedCategory) {
-            Category.RECENT -> prefs.getRecentEmojis().ifEmpty { VIRAL_EMOJIS }
-            Category.VIRAL -> VIRAL_EMOJIS
-            Category.SMILEYS -> SMILEY_EMOJIS
-            Category.HANDS_HEARTS -> HANDS_HEARTS_EMOJIS
-            Category.FOOD_NATURE -> FOOD_NATURE_EMOJIS
-            Category.SYMBOLS -> SYMBOL_EMOJIS
+    private fun refreshItems() {
+        val list: List<GridItem> = when (selectedCategory) {
+            Category.RECENT -> prefs.getRecentEmojis().ifEmpty { VIRAL_EMOJIS }.map { GridItem.EmojiCell(it) }
+            Category.VIRAL -> VIRAL_EMOJIS.map { GridItem.EmojiCell(it) }
+            Category.STICKERS -> StickerSender.STICKERS.map { GridItem.StickerCell(it) }
+            Category.COMBOS -> VIRAL_COMBOS_AND_KAOMOJI.map { GridItem.ComboCell(it) }
+            Category.SMILEYS -> SMILEY_EMOJIS.map { GridItem.EmojiCell(it) }
+            Category.HANDS_HEARTS -> HANDS_HEARTS_EMOJIS.map { GridItem.EmojiCell(it) }
+            Category.FOOD_NATURE -> FOOD_NATURE_EMOJIS.map { GridItem.EmojiCell(it) }
+            Category.SYMBOLS -> SYMBOL_EMOJIS.map { GridItem.EmojiCell(it) }
         }
         adapter.submit(list)
     }
@@ -173,6 +204,7 @@ class EmojiPanelView(
         setColorFilter(theme.keyText)
         scaleType = ImageView.ScaleType.CENTER_INSIDE
         contentDescription = "Backspace"
+        isSoundEffectsEnabled = prefs.keySoundEnabled
         background = theme.keyDrawable(dp(8).toFloat(), theme.keySpecialBackground)
         layoutParams = LayoutParams(dp(54), dp(34))
         setOnTouchListener { v, ev ->
@@ -199,49 +231,171 @@ class EmojiPanelView(
         }
     }
 
-    private inner class EmojiAdapter(
-        private val onClick: (String) -> Unit,
-    ) : RecyclerView.Adapter<EmojiAdapter.Holder>() {
+    private inner class PanelAdapter(
+        private val onEmojiClick: (String) -> Unit,
+        private val onComboClick: (String) -> Unit,
+        private val onStickerClick: (BanglaSticker) -> Unit,
+    ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-        private var items: List<String> = emptyList()
+        private var items: List<GridItem> = emptyList()
 
         @SuppressLint("NotifyDataSetChanged")
-        fun submit(next: List<String>) {
+        fun submit(next: List<GridItem>) {
             items = next
             notifyDataSetChanged()
         }
 
         override fun getItemCount(): Int = items.size
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val tv = TextView(parent.context).apply {
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
-                layoutParams = RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(44),
-                )
-                background = theme.keyDrawable(dp(8).toFloat(), android.graphics.Color.TRANSPARENT)
-            }
-            return Holder(tv)
+        override fun getItemViewType(position: Int): Int = when (items[position]) {
+            is GridItem.EmojiCell -> TYPE_EMOJI
+            is GridItem.ComboCell -> TYPE_COMBO
+            is GridItem.StickerCell -> TYPE_STICKER
         }
 
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            val emoji = items[position]
-            holder.tv.text = emoji
-            holder.tv.setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                onClick(emoji)
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            return when (viewType) {
+                TYPE_STICKER -> {
+                    val card = LinearLayout(parent.context).apply {
+                        orientation = HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        isSoundEffectsEnabled = prefs.keySoundEnabled
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        layoutParams = RecyclerView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(56),
+                        ).apply {
+                            setMargins(dp(4), dp(4), dp(4), dp(4))
+                        }
+                    }
+                    val emojiTv = TextView(parent.context).apply {
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(8)
+                        }
+                    }
+                    val captionTv = TextView(parent.context).apply {
+                        setTextColor(Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        maxLines = 2
+                        layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    card.addView(emojiTv)
+                    card.addView(captionTv)
+                    StickerHolder(card, emojiTv, captionTv)
+                }
+                TYPE_COMBO -> {
+                    val tv = TextView(parent.context).apply {
+                        gravity = Gravity.CENTER
+                        isSoundEffectsEnabled = prefs.keySoundEnabled
+                        setTextColor(theme.keyText)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        maxLines = 1
+                        setPadding(dp(6), dp(4), dp(6), dp(4))
+                        layoutParams = RecyclerView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(44),
+                        ).apply {
+                            setMargins(dp(3), dp(3), dp(3), dp(3))
+                        }
+                        background = theme.keyDrawable(dp(10).toFloat(), theme.keyBackground, strokePx = dp(1))
+                    }
+                    TextCellHolder(tv)
+                }
+                else -> {
+                    val tv = TextView(parent.context).apply {
+                        gravity = Gravity.CENTER
+                        isSoundEffectsEnabled = prefs.keySoundEnabled
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+                        layoutParams = RecyclerView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(44),
+                        )
+                        background = theme.keyDrawable(dp(8).toFloat(), Color.TRANSPARENT)
+                    }
+                    TextCellHolder(tv)
+                }
             }
         }
 
-        inner class Holder(val tv: TextView) : RecyclerView.ViewHolder(tv)
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            when (val item = items[position]) {
+                is GridItem.EmojiCell -> {
+                    val h = holder as TextCellHolder
+                    h.tv.text = item.value
+                    h.tv.setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onEmojiClick(item.value)
+                    }
+                }
+                is GridItem.ComboCell -> {
+                    val h = holder as TextCellHolder
+                    h.tv.text = item.value
+                    h.tv.setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onComboClick(item.value)
+                    }
+                }
+                is GridItem.StickerCell -> {
+                    val h = holder as StickerHolder
+                    val s = item.sticker
+                    h.emojiTv.text = s.emoji
+                    h.captionTv.text = s.caption
+                    h.card.background = GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR,
+                        intArrayOf(s.bgStartColor, s.bgEndColor),
+                    ).apply {
+                        cornerRadius = dp(14).toFloat()
+                        setStroke(dp(1), Color.argb(120, 255, 255, 255))
+                    }
+                    h.card.setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onStickerClick(s)
+                    }
+                }
+            }
+        }
+
+        inner class TextCellHolder(val tv: TextView) : RecyclerView.ViewHolder(tv)
+
+        inner class StickerHolder(
+            val card: LinearLayout,
+            val emojiTv: TextView,
+            val captionTv: TextView,
+        ) : RecyclerView.ViewHolder(card)
     }
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
     companion object {
+        private const val TYPE_EMOJI = 0
+        private const val TYPE_COMBO = 1
+        private const val TYPE_STICKER = 2
+
+        val VIRAL_COMBOS_AND_KAOMOJI = listOf(
+            "👁️👄👁️",
+            "👉👈🥺",
+            "🤌✨",
+            "💀🥀",
+            "🤡🎪",
+            "🔥💯",
+            "🫡🇧🇩",
+            "☕🌧️",
+            "🧠💥",
+            "🫶❤️",
+            "🥳🎉",
+            "😤💢",
+            "¯\\_(ツ)_/¯",
+            "(╯°□°)╯︵ ┻━┻",
+            "(づ｡◕‿‿◕｡)づ",
+            "(ಥ﹏ಥ)",
+            "(⌐■_■)",
+            "ʕ•ᴥ•ʔ",
+        )
+
         val VIRAL_EMOJIS = listOf(
             "😂", "🤣", "😭", "🥺", "❤️", "🔥", "💀", "🗿",
             "🤡", "🫡", "🫠", "🥹", "🫶", "🤌", "💔", "🥀",

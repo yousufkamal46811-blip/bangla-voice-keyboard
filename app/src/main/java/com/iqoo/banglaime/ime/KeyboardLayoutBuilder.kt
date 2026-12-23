@@ -8,6 +8,7 @@ enum class KeyLayer {
     VOWELS,
     SYMBOLS_1,
     SYMBOLS_2,
+    NUMPAD,
 }
 
 object KeyboardLayoutBuilder {
@@ -18,13 +19,22 @@ object KeyboardLayoutBuilder {
         isShifted: Boolean,
         isCapsLocked: Boolean,
         showNumberRow: Boolean,
+        banglaDigitsActive: Boolean,
         actionLabel: String,
     ): List<KeyRowSpec> {
+        if (keyLayer == KeyLayer.NUMPAD) {
+            return buildNumpadRows(
+                typingMode = typingMode,
+                banglaDigits = banglaDigitsActive,
+                actionLabel = actionLabel,
+            )
+        }
+
         val rows = mutableListOf<KeyRowSpec>()
         val isBangla = typingMode != KeyboardPreferences.MODE_ENGLISH
         val upper = isShifted || isCapsLocked
 
-        if (showNumberRow) {
+        if (showNumberRow && (keyLayer == KeyLayer.LETTERS || keyLayer == KeyLayer.VOWELS)) {
             val nums = if (isBangla) KeyboardLayouts.NUMBER_ROW_BN else KeyboardLayouts.NUMBER_ROW_EN
             rows.add(
                 KeyRowSpec(
@@ -82,10 +92,11 @@ object KeyboardLayoutBuilder {
                 rows.add(KeyRowSpec(keys = row3))
             }
             KeyLayer.SYMBOLS_1 -> {
+                val digits = if (banglaDigitsActive) KeyboardLayouts.NUMBER_ROW_BN else KeyboardLayouts.NUMBER_ROW_EN
                 rows.add(
                     KeyRowSpec(
-                        keys = KeyboardLayouts.SYMBOLS_1_ROW_1.map { sym ->
-                            KeySpec(primaryLabel = sym, commitText = sym, directCommit = true, textSizeSp = 17f)
+                        keys = digits.map { d ->
+                            KeySpec(primaryLabel = d, commitText = d, directCommit = true, textSizeSp = 17.5f)
                         },
                     ),
                 )
@@ -94,7 +105,6 @@ object KeyboardLayoutBuilder {
                         keys = KeyboardLayouts.SYMBOLS_1_ROW_2.map { sym ->
                             KeySpec(primaryLabel = sym, commitText = sym, directCommit = true, textSizeSp = 17f)
                         },
-                        sideInsetPercent = 0.04f,
                     ),
                 )
                 val row3 = mutableListOf<KeySpec>()
@@ -108,7 +118,7 @@ object KeyboardLayoutBuilder {
                     ),
                 )
                 KeyboardLayouts.SYMBOLS_1_ROW_3.forEach { sym ->
-                    row3.add(KeySpec(primaryLabel = sym, commitText = sym, directCommit = true, textSizeSp = 17f))
+                    row3.add(KeySpec(primaryLabel = sym, commitText = sym, directCommit = true, textSizeSp = 17.5f))
                 }
                 row3.add(backspaceKeySpec(weight = 1.45f))
                 rows.add(KeyRowSpec(keys = row3))
@@ -126,7 +136,6 @@ object KeyboardLayoutBuilder {
                         keys = KeyboardLayouts.SYMBOLS_2_ROW_2.map { sym ->
                             KeySpec(primaryLabel = sym, commitText = sym, directCommit = true, textSizeSp = 17f)
                         },
-                        sideInsetPercent = 0.04f,
                     ),
                 )
                 val row3 = mutableListOf<KeySpec>()
@@ -145,10 +154,174 @@ object KeyboardLayoutBuilder {
                 row3.add(backspaceKeySpec(weight = 1.45f))
                 rows.add(KeyRowSpec(keys = row3))
             }
+            KeyLayer.NUMPAD -> Unit
         }
 
-        rows.add(buildBottomRow(typingMode, keyLayer, actionLabel))
+        rows.add(
+            if (keyLayer == KeyLayer.SYMBOLS_1 || keyLayer == KeyLayer.SYMBOLS_2) {
+                buildSymbolsBottomRow(typingMode, banglaDigitsActive, actionLabel)
+            } else {
+                buildBottomRow(typingMode, keyLayer, actionLabel)
+            },
+        )
         return rows
+    }
+
+    private fun buildNumpadRows(
+        typingMode: String,
+        banglaDigits: Boolean,
+        actionLabel: String,
+    ): List<KeyRowSpec> {
+        val d = if (banglaDigits) KeyboardLayouts.NUMBER_ROW_BN else KeyboardLayouts.NUMBER_ROW_EN
+        // Index: d[0]=1, d[1]=2, ..., d[8]=9, d[9]=0
+        val returnLabel = if (typingMode == KeyboardPreferences.MODE_ENGLISH) "ABC" else "অকখ"
+        val toggleLabel = if (banglaDigits) "123" else "১২৩"
+
+        fun digitKey(label: String, weight: Float = 1.35f) = KeySpec(
+            primaryLabel = label,
+            commitText = label,
+            directCommit = true,
+            weight = weight,
+            textSizeSp = 22f,
+        )
+
+        fun symKey(label: String, weight: Float = 0.85f) = KeySpec(
+            primaryLabel = label,
+            commitText = label,
+            directCommit = true,
+            weight = weight,
+            isSpecial = true,
+            textSizeSp = 18f,
+        )
+
+        val row1 = KeyRowSpec(
+            keys = listOf(
+                symKey("+"),
+                digitKey(d[0]),
+                digitKey(d[1]),
+                digitKey(d[2]),
+                symKey("-"),
+                symKey("/"),
+            ),
+        )
+        val row2 = KeyRowSpec(
+            keys = listOf(
+                symKey("*"),
+                digitKey(d[3]),
+                digitKey(d[4]),
+                digitKey(d[5]),
+                symKey("="),
+                symKey(","),
+            ),
+        )
+        val row3 = KeyRowSpec(
+            keys = listOf(
+                symKey("("),
+                digitKey(d[6]),
+                digitKey(d[7]),
+                digitKey(d[8]),
+                symKey(")"),
+                backspaceKeySpec(weight = 0.85f),
+            ),
+        )
+        val row4 = KeyRowSpec(
+            keys = listOf(
+                KeySpec(
+                    primaryLabel = returnLabel,
+                    action = KeyAction.SYMBOLS_TOGGLE,
+                    weight = 1.0f,
+                    isSpecial = true,
+                    textSizeSp = 13.5f,
+                ),
+                KeySpec(
+                    primaryLabel = toggleLabel,
+                    action = KeyAction.DIGIT_SCRIPT_TOGGLE,
+                    weight = 0.95f,
+                    isSpecial = true,
+                    textSizeSp = 13f,
+                    contentDescription = "Toggle Bangla or English digits",
+                ),
+                symKey(".", weight = 0.95f),
+                digitKey(d[9], weight = 1.45f),
+                KeySpec(
+                    primaryLabel = "␣",
+                    action = KeyAction.SPACE,
+                    isSpacebar = true,
+                    weight = 0.85f,
+                    isSpecial = true,
+                    textSizeSp = 16f,
+                    contentDescription = "Space",
+                ),
+                enterKeySpec(actionLabel = actionLabel, weight = 1.25f),
+            ),
+            weight = 1.05f,
+        )
+        return listOf(row1, row2, row3, row4)
+    }
+
+    private fun buildSymbolsBottomRow(
+        typingMode: String,
+        banglaDigitsActive: Boolean,
+        actionLabel: String,
+    ): KeyRowSpec {
+        val isBangla = typingMode != KeyboardPreferences.MODE_ENGLISH
+        val returnLabel = if (isBangla) "অকখ" else "ABC"
+        val scriptToggle = if (banglaDigitsActive) "123" else "১২৩"
+        return KeyRowSpec(
+            keys = listOf(
+                KeySpec(
+                    primaryLabel = returnLabel,
+                    action = KeyAction.SYMBOLS_TOGGLE,
+                    weight = 1.25f,
+                    isSpecial = true,
+                    textSizeSp = 13.5f,
+                ),
+                KeySpec(
+                    primaryLabel = "1234",
+                    action = KeyAction.NUMPAD_OPEN,
+                    weight = 1.05f,
+                    isSpecial = true,
+                    textSizeSp = 12f,
+                    contentDescription = "Open Numpad",
+                ),
+                KeySpec(
+                    primaryLabel = scriptToggle,
+                    action = KeyAction.DIGIT_SCRIPT_TOGGLE,
+                    weight = 0.95f,
+                    isSpecial = true,
+                    textSizeSp = 12.5f,
+                    contentDescription = "Toggle Bangla or English digits",
+                ),
+                KeySpec(
+                    primaryLabel = ",",
+                    commitText = ",",
+                    directCommit = true,
+                    weight = 0.75f,
+                    isSpecial = true,
+                    textSizeSp = 18f,
+                ),
+                KeySpec(
+                    primaryLabel = KeyboardLayouts.spacebarLabelForMode(typingMode),
+                    action = KeyAction.SPACE,
+                    isSpacebar = true,
+                    weight = 3.0f,
+                    textSizeSp = 12f,
+                    contentDescription = "Spacebar",
+                ),
+                KeySpec(
+                    primaryLabel = ".",
+                    commitText = ".",
+                    hintLabel = "।",
+                    longPressText = "।",
+                    directCommit = true,
+                    weight = 0.75f,
+                    isSpecial = true,
+                    textSizeSp = 18f,
+                ),
+                enterKeySpec(actionLabel = actionLabel, weight = 1.5f),
+            ),
+            weight = 1.05f,
+        )
     }
 
     private fun buildProbhatLetterRows(shifted: Boolean, capsLocked: Boolean): List<KeyRowSpec> {
@@ -213,11 +386,12 @@ object KeyboardLayoutBuilder {
 
         val row1 = KeyRowSpec(
             keys = KeyboardLayouts.QWERTY_ROW_1.map { raw ->
-                val label = if (upper) raw.uppercase() else raw
+                val lower = raw.lowercase()
+                val label = if (upper) lower.uppercase() else lower
                 val digitLp = if (isAvro) {
-                    KeyboardLayouts.QWERTY_TOP_DIGITS_BN[raw]
+                    KeyboardLayouts.QWERTY_TOP_DIGITS_BN[lower]
                 } else {
-                    KeyboardLayouts.QWERTY_TOP_DIGITS_EN[raw]
+                    KeyboardLayouts.QWERTY_TOP_DIGITS_EN[lower]
                 }
                 val hint = if (isAvro) KeyboardLayouts.BANGLA_KEY_HINTS[label] ?: digitLp else digitLp
                 KeySpec(
@@ -233,11 +407,13 @@ object KeyboardLayoutBuilder {
 
         val row2 = KeyRowSpec(
             keys = KeyboardLayouts.QWERTY_ROW_2.map { raw ->
-                val label = if (upper) raw.uppercase() else raw
-                val lpAction = if (raw == "a") KeyAction.EDIT_SELECT_ALL else null
+                val lower = raw.lowercase()
+                val label = if (upper) lower.uppercase() else lower
+                // Case-insensitive matching for A/a -> Select All regardless of Shift/Caps/AutoCap
+                val lpAction = if (lower == "a") KeyAction.EDIT_SELECT_ALL else null
                 val hint = when {
                     isAvro -> KeyboardLayouts.BANGLA_KEY_HINTS[label]
-                    raw == "a" -> "All"
+                    lower == "a" -> "All"
                     else -> null
                 }
                 KeySpec(
@@ -255,8 +431,10 @@ object KeyboardLayoutBuilder {
         val row3Keys = mutableListOf<KeySpec>()
         row3Keys.add(shiftKeySpec(active = upper, capsLocked = capsLocked, weight = 1.45f))
         KeyboardLayouts.QWERTY_ROW_3.forEach { raw ->
-            val label = if (upper) raw.uppercase() else raw
-            val (lpAction, enHint) = when (raw) {
+            val lower = raw.lowercase()
+            val label = if (upper) lower.uppercase() else lower
+            // Case-insensitive matching for Z/X/C/V regardless of Shift/Caps/AutoCap
+            val (lpAction, enHint) = when (lower) {
                 "z" -> KeyAction.EDIT_UNDO to "Undo"
                 "x" -> KeyAction.EDIT_CUT to "Cut"
                 "c" -> KeyAction.EDIT_COPY to "Copy"
@@ -289,7 +467,7 @@ object KeyboardLayoutBuilder {
         val isDirectBangla = typingMode == KeyboardPreferences.MODE_BANGLA_DIRECT
 
         val symBtnLabel = when {
-            keyLayer != KeyLayer.LETTERS -> if (isBangla) "কখগ" else "ABC"
+            keyLayer != KeyLayer.LETTERS -> if (isBangla) "অকখ" else "ABC"
             isBangla -> "?১২৩"
             else -> "?123"
         }
@@ -303,7 +481,7 @@ object KeyboardLayoutBuilder {
                     primaryLabel = symBtnLabel,
                     hintLabel = if (isDirectBangla && keyLayer == KeyLayer.LETTERS) "স্বর" else null,
                     action = KeyAction.SYMBOLS_TOGGLE,
-                    longPressAction = if (isDirectBangla) KeyAction.VOWELS_TOGGLE else null,
+                    longPressAction = if (isDirectBangla) KeyAction.VOWELS_TOGGLE else KeyAction.NUMPAD_OPEN,
                     weight = 1.35f,
                     isSpecial = true,
                     textSizeSp = 13.5f,
@@ -343,18 +521,21 @@ object KeyboardLayoutBuilder {
                     isSpecial = true,
                     textSizeSp = 18f,
                 ),
-                KeySpec(
-                    primaryLabel = actionLabel,
-                    action = KeyAction.ENTER,
-                    weight = 1.55f,
-                    isAccent = true,
-                    textSizeSp = 16.5f,
-                    contentDescription = "Enter",
-                ),
+                enterKeySpec(actionLabel = actionLabel, weight = 1.55f),
             ),
             weight = 1.05f,
         )
     }
+
+    private fun enterKeySpec(actionLabel: String, weight: Float): KeySpec = KeySpec(
+        primaryLabel = actionLabel,
+        action = KeyAction.ENTER,
+        longPressAction = KeyAction.FORCE_NEWLINE,
+        weight = weight,
+        isAccent = true,
+        textSizeSp = 16.5f,
+        contentDescription = "Enter",
+    )
 
     private fun shiftKeySpec(active: Boolean, capsLocked: Boolean, weight: Float): KeySpec = KeySpec(
         action = KeyAction.SHIFT,

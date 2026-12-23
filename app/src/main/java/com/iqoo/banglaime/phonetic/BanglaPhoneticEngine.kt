@@ -258,37 +258,37 @@ object BanglaPhoneticEngine {
     fun suggest(composing: String): List<String> {
         if (composing.isBlank()) return emptyList()
         val lower = composing.lowercase()
-        val suggestions = LinkedHashSet<String>()
+        val ordered = LinkedHashSet<String>()
 
-        ALTERNATE_SUGGESTIONS[lower]?.let { suggestions.addAll(it) }
+        // Slot 1: Smart dictionary + suffix stemmer match (primary highlighted candidate)
+        val slot1 = transliterate(composing)
+        if (slot1.isNotEmpty()) ordered.add(slot1)
 
-        val primary = transliterate(composing)
-        if (primary.isNotEmpty()) suggestions.add(primary)
+        // Slot 2: Raw literal Avro transliteration
+        val slot2 = transliterateLiteral(composing)
+        if (slot2.isNotEmpty()) ordered.add(slot2)
 
-        val ruleOnly = transliterateByRules(composing)
-        if (ruleOnly.isNotEmpty()) suggestions.add(ruleOnly)
+        // Slot 3: Original English word
+        ordered.add(composing)
+
+        // Additional helpful alternates
+        ALTERNATE_SUGGESTIONS[lower]?.let { ordered.addAll(it) }
 
         if (composing.endsWith("o") && !composing.endsWith("oo") && composing.length >= 2) {
             val withExplicitO = transliterateByRules(composing.dropLast(1) + "O")
-            if (withExplicitO.isNotEmpty()) suggestions.add(withExplicitO)
+            if (withExplicitO.isNotEmpty()) ordered.add(withExplicitO)
         }
 
-        if (lower.contains("t") && !composing.contains("T")) {
-            val retroflex = transliterateByRules(composing.replaceFirst('t', 'T'))
-            if (retroflex.isNotEmpty()) suggestions.add(retroflex)
-        } else if (lower.contains("d") && !composing.contains("D")) {
-            val retroflex = transliterateByRules(composing.replaceFirst('d', 'D'))
-            if (retroflex.isNotEmpty()) suggestions.add(retroflex)
-        } else if (lower.contains("s") && !composing.contains("sh")) {
-            val palatal = transliterateByRules(composing.replaceFirst("s", "sh"))
-            if (palatal.isNotEmpty()) suggestions.add(palatal)
-        }
+        return ordered.take(5)
+    }
 
-        suggestions.add(composing)
-        return suggestions.take(5)
+    fun transliterateLiteral(input: String): String {
+        if (input.isEmpty()) return ""
+        return transliterateByRules(input)
     }
 
     private fun transliterateWord(word: String): String {
+        AvroSmartDictionary.lookup(word) { stem -> transliterateByRules(stem) }?.let { return it }
         val exactLower = word.lowercase()
         if (word == exactLower) {
             COMMON_WORDS[exactLower]?.let { return it }

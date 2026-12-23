@@ -205,13 +205,12 @@ object KeyboardLayouts {
         "y" to "৬", "u" to "৭", "i" to "৮", "o" to "৯", "p" to "০",
     )
 
-    val SYMBOLS_1_ROW_1 = listOf("!", "@", "#", "৳", "%", "^", "&", "*", "(", ")")
-    val SYMBOLS_1_ROW_2 = listOf("-", "_", "+", "=", "/", ":", ";", "\"", "'")
-    val SYMBOLS_1_ROW_3 = listOf("?", "~", "`", "\\", "|", "<", ">")
+    val SYMBOLS_1_ROW_2 = listOf("@", "#", "৳", "%", "&", "-", "+", "(", ")", "/")
+    val SYMBOLS_1_ROW_3 = listOf("*", "\"", "'", ":", ";", "!", "?")
 
-    val SYMBOLS_2_ROW_1 = listOf("$", "€", "£", "¥", "₹", "°", "•", "×", "÷", "√")
-    val SYMBOLS_2_ROW_2 = listOf("[", "]", "{", "}", "।", "—", "…", "«", "»")
-    val SYMBOLS_2_ROW_3 = listOf("©", "®", "™", "✓", "★", "ৎ", "→")
+    val SYMBOLS_2_ROW_1 = listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "Δ")
+    val SYMBOLS_2_ROW_2 = listOf("£", "€", "$", "¢", "^", "°", "=", "{", "}", "\\")
+    val SYMBOLS_2_ROW_3 = listOf("[", "]", "<", ">", "ৎ", "©", "®")
 
     fun spacebarLabelForMode(typingMode: String): String = when (typingMode) {
         KeyboardPreferences.MODE_BANGLA_DIRECT -> "◀  বাংলা  ▶"

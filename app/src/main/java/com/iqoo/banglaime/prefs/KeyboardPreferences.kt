@@ -115,6 +115,10 @@ class KeyboardPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_SHOW_NUMBER_ROW, false)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_NUMBER_ROW, value).apply()
 
+    var keySoundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SOUND_ENABLED_V2, false)
+        set(value) = prefs.edit().putBoolean(KEY_SOUND_ENABLED_V2, value).apply()
+
     var themeMode: String
         get() = prefs.getString(KEY_THEME_MODE, THEME_DARK) ?: THEME_DARK
         set(value) {
@@ -134,8 +138,9 @@ class KeyboardPreferences(context: Context) {
 
     var sttProvider: String
         get() {
-            val raw = prefs.getString(KEY_STT_PROVIDER, PROVIDER_WHISPER) ?: PROVIDER_WHISPER
-            return normalizeProvider(raw)
+            val saved = prefs.getString(KEY_STT_PROVIDER, null)
+            if (saved != null) return normalizeProvider(saved)
+            return if (geminiApiKey.isNotBlank()) PROVIDER_GEMINI else PROVIDER_WHISPER
         }
         set(value) {
             prefs.edit().putString(KEY_STT_PROVIDER, normalizeProvider(value)).apply()
@@ -208,6 +213,7 @@ class KeyboardPreferences(context: Context) {
             .putInt(KEY_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT)
             .putBoolean(KEY_BOLD_LABELS, false)
             .putBoolean(KEY_SHOW_NUMBER_ROW, false)
+            .putBoolean(KEY_SOUND_ENABLED_V2, false)
             .putString(KEY_THEME_MODE, THEME_DARK)
             .putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH)
             .putBoolean(KEY_AUTO_PROOFREAD_VOICE, true)
@@ -236,6 +242,7 @@ class KeyboardPreferences(context: Context) {
         const val KEY_FONT_SCALE_PERCENT = "key_font_scale_percent"
         const val KEY_BOLD_LABELS = "bold_key_labels"
         const val KEY_SHOW_NUMBER_ROW = "show_number_row"
+        const val KEY_SOUND_ENABLED_V2 = "key_sound_enabled_v2"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_CLIPBOARD_TTL_MINUTES = "clipboard_ttl_minutes"
         const val KEY_STT_PROVIDER = "stt_provider"
@@ -294,10 +301,11 @@ class KeyboardPreferences(context: Context) {
         const val THEME_AMOLED = "amoled"
         val VALID_THEMES = setOf(THEME_SYSTEM, THEME_LIGHT, THEME_DARK, THEME_AMOLED)
 
+        const val PROVIDER_GEMINI = "GEMINI"
         const val PROVIDER_ANDROID = "android"
         const val PROVIDER_WHISPER = "whisper"
         const val PROVIDER_GOOGLE_STT = "google_stt"
-        val VALID_PROVIDERS = setOf(PROVIDER_ANDROID, PROVIDER_WHISPER, PROVIDER_GOOGLE_STT)
+        val VALID_PROVIDERS = setOf(PROVIDER_GEMINI, PROVIDER_ANDROID, PROVIDER_WHISPER, PROVIDER_GOOGLE_STT)
 
         const val DEFAULT_WHISPER_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
         const val DEFAULT_WHISPER_MODEL = "whisper-large-v3"
@@ -307,6 +315,7 @@ class KeyboardPreferences(context: Context) {
 
         fun normalizeProvider(value: String): String {
             return when (value.trim().lowercase()) {
+                "gemini", "gemini_audio" -> PROVIDER_GEMINI
                 "whisper", "groq", "openai" -> PROVIDER_WHISPER
                 "google_stt", "google" -> PROVIDER_GOOGLE_STT
                 "android", "system" -> PROVIDER_ANDROID

@@ -435,6 +435,7 @@ fun KeyboardSettingsTab(
     onSetSpacebarSwipeAction: (String) -> Unit,
     onSetShowNumberRow: (Boolean) -> Unit,
     onSetBoldKeyLabels: (Boolean) -> Unit,
+    onSetKeySoundEnabled: (Boolean) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetPortraitHeight: (Int) -> Unit,
     onSetLandscapeHeight: (Int) -> Unit,
@@ -530,6 +531,13 @@ fun KeyboardSettingsTab(
                     checked = state.boldKeyLabels,
                     testTag = "toggle_bold_labels",
                     onCheckedChange = onSetBoldKeyLabels,
+                )
+                ToggleSettingRow(
+                    title = "Key Click Sound",
+                    subtitle = "Muted by default for silent typing; toggle ON to hear system key clicks",
+                    checked = state.keySoundEnabled,
+                    testTag = "toggle_key_sound",
+                    onCheckedChange = onSetKeySoundEnabled,
                 )
             }
         }
@@ -729,6 +737,12 @@ fun VoiceSettingsTab(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    FilterChip(
+                        selected = state.sttProvider == KeyboardPreferences.PROVIDER_GEMINI,
+                        onClick = { onSetSttProvider(KeyboardPreferences.PROVIDER_GEMINI) },
+                        label = { Text("✨ Direct Gemini Audio") },
+                        modifier = Modifier.testTag("provider_gemini_chip"),
+                    )
                     FilterChip(
                         selected = state.sttProvider == KeyboardPreferences.PROVIDER_WHISPER,
                         onClick = { onSetSttProvider(KeyboardPreferences.PROVIDER_WHISPER) },

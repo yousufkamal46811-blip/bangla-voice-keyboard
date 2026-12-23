@@ -6,11 +6,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
-import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -33,9 +33,12 @@ enum class KeyAction {
     SYMBOLS_TOGGLE,
     SYMBOLS_PAGE,
     VOWELS_TOGGLE,
+    NUMPAD_OPEN,
+    DIGIT_SCRIPT_TOGGLE,
     EMOJI_PANEL,
     SPACE,
     ENTER,
+    FORCE_NEWLINE,
     EDIT_COPY,
     EDIT_CUT,
     EDIT_PASTE,
@@ -69,6 +72,7 @@ data class KeyRowSpec(
 interface KeyGridListener {
     fun onKeyTap(spec: KeySpec)
     fun onKeyLongPress(spec: KeySpec)
+    fun onBackspaceWord()
     fun onSpaceModeSwipe(forward: Boolean)
     fun onSpaceCursorSlide(steps: Int)
 }
@@ -80,6 +84,7 @@ class KeyGridTouchView(
     private val fontScalePercent: Int,
     private val boldLabels: Boolean,
     private val spacebarSwipeAction: String,
+    private val keySoundEnabled: Boolean,
     private val scope: CoroutineScope,
     private val listener: KeyGridListener,
 ) : LinearLayout(context) {
@@ -94,7 +99,8 @@ class KeyGridTouchView(
 
     private val cursorStepPx = dpF(16f)
     private val modeSwipeThresholdPx = dpF(42f)
-    private val dragSlopPx = dpF(26f)
+    // Generous 24dp touch-slop so thumb jitter/roll never cancels 230ms long-press
+    private val holdSlopPx = dpF(24f)
 
     private class PointerSession(
         val pointerId: Int,
@@ -113,6 +119,7 @@ class KeyGridTouchView(
         setPadding(dp(2), dp(3), dp(2), dp(4))
         clipChildren = false
         clipToPadding = false
+        isSoundEffectsEnabled = keySoundEnabled
 
         previewText = TextView(context).apply {
             gravity = Gravity.CENTER
@@ -148,6 +155,7 @@ class KeyGridTouchView(
                 orientation = HORIZONTAL
                 clipChildren = false
                 clipToPadding = false
+                isSoundEffectsEnabled = keySoundEnabled
                 layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, rowSpec.weight)
                 tag = rowSpec.sideInsetPercent
             }
@@ -162,6 +170,7 @@ class KeyGridTouchView(
                     insetV = insetV,
                     fontScale = fontScalePercent / 100f,
                     bold = boldLabels,
+                    soundEnabled = keySoundEnabled,
                 ).apply {
                     layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, spec.weight)
                 }
@@ -257,14 +266,28 @@ class KeyGridTouchView(
         }
 
         if (target.spec.action == KeyAction.BACKSPACE) {
+            // Stage 1: Single tap deletes 1 Unicode grapheme cluster (or last Avro composing char)
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             listener.onKeyTap(target.spec)
             session.repeatJob = scope.launch {
-                delay(340L)
+                val startTime = SystemClock.uptimeMillis()
+                delay(BACKSPACE_STAGE2_START_MS)
+                // Stage 2 (300ms..1100ms): Smoothly accelerate char deletion from 75ms down to 28ms
                 while (isActive) {
+                    val elapsed = SystemClock.uptimeMillis() - startTime
+                    if (elapsed >= BACKSPACE_STAGE3_START_MS) break
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     listener.onKeyTap(target.spec)
-                    delay(55L)
+                    val progress = ((elapsed - BACKSPACE_STAGE2_START_MS).toFloat() /
+                        (BACKSPACE_STAGE3_START_MS - BACKSPACE_STAGE2_START_MS).toFloat()).coerceIn(0f, 1f)
+                    val interval = (75f - (75f - 28f) * progress).toLong()
+                    delay(interval)
+                }
+                // Stage 3 (>1100ms): Rapid whole-word deletion every 90ms
+                while (isActive) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    listener.onBackspaceWord()
+                    delay(BACKSPACE_WORD_INTERVAL_MS)
                 }
             }
         } else {
@@ -300,23 +323,26 @@ class KeyGridTouchView(
 
         if (session.consumedByLongPress || spec.action == KeyAction.BACKSPACE) return
 
+        // Generous hold slop: do NOT cancel/restart 230ms long-press if within 24dp OR still on same key cell
         val moved = hypot((x - session.downX).toDouble(), (y - session.downY).toDouble()).toFloat()
-        if (moved > dragSlopPx) {
-            val nextKey = findNearestKey(x, y)
-            if (nextKey != null && nextKey !== session.keyView && nextKey.spec.action == KeyAction.CHAR) {
-                cleanupSessionTimers(session)
-                session.keyView.setKeyPressed(false)
-                session.keyView = nextKey
-                session.downX = x
-                session.downY = y
-                nextKey.setKeyPressed(true)
-                if (!nextKey.spec.isSpecial) {
-                    showPreview(nextKey, nextKey.spec.primaryLabel)
-                } else {
-                    dismissPreview()
-                }
-                scheduleLongPressIfApplicable(session)
+        if (moved <= holdSlopPx) return
+
+        val nextKey = findNearestKey(x, y) ?: return
+        if (nextKey === session.keyView) return
+
+        if (nextKey.spec.action == KeyAction.CHAR) {
+            cleanupSessionTimers(session)
+            session.keyView.setKeyPressed(false)
+            session.keyView = nextKey
+            session.downX = x
+            session.downY = y
+            nextKey.setKeyPressed(true)
+            if (!nextKey.spec.isSpecial) {
+                showPreview(nextKey, nextKey.spec.primaryLabel)
+            } else {
+                dismissPreview()
             }
+            scheduleLongPressIfApplicable(session)
         }
     }
 
@@ -449,6 +475,7 @@ class KeyGridTouchView(
         private val insetV: Int,
         fontScale: Float,
         bold: Boolean,
+        soundEnabled: Boolean,
     ) : FrameLayout(context) {
 
         private val normalBgColor: Int = when {
@@ -462,6 +489,7 @@ class KeyGridTouchView(
 
         init {
             background = normalDrawable
+            isSoundEffectsEnabled = soundEnabled
             contentDescription = spec.contentDescription ?: spec.primaryLabel
 
             val fgColor = if (spec.isAccent) theme.keyActionText else theme.keyText
@@ -487,7 +515,7 @@ class KeyGridTouchView(
                         gravity = Gravity.CENTER
                         includeFontPadding = false
                         setTextColor(if (spec.isSpacebar) theme.keyHintText else fgColor)
-                        val scaledSp = (spec.textSizeSp * if (spec.isSpacebar) 1f else fontScale).coerceIn(11f, 28f)
+                        val scaledSp = (spec.textSizeSp * if (spec.isSpacebar) 1f else fontScale).coerceIn(11f, 30f)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, scaledSp)
                         typeface = if (bold || spec.isAccent) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -521,6 +549,9 @@ class KeyGridTouchView(
     }
 
     companion object {
-        private const val LONG_PRESS_TIMEOUT_MS = 240L
+        private const val LONG_PRESS_TIMEOUT_MS = 230L
+        private const val BACKSPACE_STAGE2_START_MS = 300L
+        private const val BACKSPACE_STAGE3_START_MS = 1_100L
+        private const val BACKSPACE_WORD_INTERVAL_MS = 90L
     }
 }
