@@ -217,26 +217,43 @@ class FlagshipKeyboardUpgradeTest {
     }
 
     @Test
-    fun continuousVoiceCalibrationAndTimeoutDefaultsAreSafe() {
-        assertEquals(18, KeyboardPreferences.DEFAULT_VOICE_AUTO_STOP_SECONDS)
-        assertEquals(6, KeyboardPreferences.VOICE_AUTO_STOP_HANDS_FREE_SECONDS)
-        assertEquals(200L, VoiceTypingController.CALIBRATION_SKIP_MS)
-        assertEquals(2_600L, VoiceTypingController.CHUNK_PAUSE_FLUSH_MS)
-        assertEquals(26_000L, VoiceTypingController.CHUNK_MAX_SOFT_MS)
-        assertEquals(450L, VoiceTypingController.MIN_MANUAL_FLUSH_DURATION_MS)
+    fun fullSessionUnbrokenWavRulesAndPromptsAreCorrect() {
+        // Duration limits & 4G timeouts
+        assertEquals(180_000L, VoiceTypingController.MAX_RECORDING_DURATION_MS)
+        assertEquals(5_000L, VoiceTypingController.POST_SPEECH_PAUSE_STOP_MS)
+        assertEquals(15_000L, VoiceTypingController.NO_SPEECH_INITIAL_TIMEOUT_MS)
+        assertEquals(3_200, VoiceTypingController.MIN_VALID_PCM_BYTES)
+        assertEquals(15_000, VoiceTypingController.GEMINI_AUDIO_CONNECT_TIMEOUT_MS)
+        assertEquals(45_000, VoiceTypingController.GEMINI_AUDIO_READ_TIMEOUT_MS)
+        assertEquals(4096, VoiceTypingController.GEMINI_AUDIO_MAX_OUTPUT_TOKENS)
 
-        // Even under loud ambient noise / vibration spikes, ambient RMS clamps <= 400 and speech > 520 always registers
-        val loudRoom = VoiceTypingController.computeSpeechThresholds(1_450.0)
-        assertEquals(400.0, loudRoom.ambientRms, 0.01)
-        assertTrue(loudRoom.speechThresholdRms <= 520.0)
-        assertTrue(521.0 > loudRoom.speechThresholdRms)
-        assertTrue(loudRoom.silenceThresholdRms < loudRoom.speechThresholdRms)
+        // Ambient ceiling clamped at 200.0 so soft & normal Bangla speech always refreshes lastSpeechTimeMs
+        val clampedAmbient = VoiceTypingController.updateAmbientEstimate(
+            currentAmbient = 195.0,
+            frameRms = 1_500.0,
+            framePeakAbs = 500,
+        )
+        assertEquals(200.0, clampedAmbient, 0.01)
+        assertEquals(270.0, VoiceTypingController.computeSpeechActivityThreshold(200.0), 0.01)
+        assertEquals(110.0, VoiceTypingController.computeSpeechActivityThreshold(50.0), 0.01)
 
-        // Quiet room detects soft mid-sentence speech cleanly
-        val quietRoom = VoiceTypingController.computeSpeechThresholds(95.0)
-        assertEquals(95.0, quietRoom.ambientRms, 0.01)
-        assertTrue(quietRoom.speechThresholdRms in 260.0..520.0)
-        assertTrue(521.0 > quietRoom.speechThresholdRms)
-        assertTrue(quietRoom.silenceThresholdRms < quietRoom.speechThresholdRms)
+        // Speech detection triggers on RMS > max(110, ambient*1.35) OR peak > 600
+        assertTrue(VoiceTypingController.isSpeechActiveFrame(frameRms = 115.0, framePeakAbs = 200, ambientRms = 60.0))
+        assertTrue(VoiceTypingController.isSpeechActiveFrame(frameRms = 80.0, framePeakAbs = 650, ambientRms = 200.0))
+
+        // Auto-stop conditions
+        assertTrue(!VoiceTypingController.shouldAutoStopRecording(hasDetectedSpeech = true, elapsedMs = 20_000L, silenceSinceLastSpeechMs = 4_999L))
+        assertTrue(VoiceTypingController.shouldAutoStopRecording(hasDetectedSpeech = true, elapsedMs = 20_000L, silenceSinceLastSpeechMs = 5_000L))
+        assertTrue(!VoiceTypingController.shouldAutoStopRecording(hasDetectedSpeech = false, elapsedMs = 14_999L, silenceSinceLastSpeechMs = 14_999L))
+        assertTrue(VoiceTypingController.shouldAutoStopRecording(hasDetectedSpeech = false, elapsedMs = 15_000L, silenceSinceLastSpeechMs = 15_000L))
+        assertTrue(VoiceTypingController.shouldAutoStopRecording(hasDetectedSpeech = true, elapsedMs = 180_000L, silenceSinceLastSpeechMs = 0L))
+
+        // Live elapsed timer formatting
+        assertEquals("🎙️ শুনছি (0:04)... থামাতে ✓ চাপুন", VoiceTypingController.listeningDurationLabel(4_300L, isBangla = true))
+        assertEquals("1:05", VoiceTypingController.formatElapsedDuration(65_900L))
+
+        // Exact verbatim Bangla prompt preserved
+        assertTrue(VoiceTypingController.BANGLA_VERBATIM_PROMPT.contains("০ সেকেন্ড"))
+        assertTrue(VoiceTypingController.BANGLA_VERBATIM_PROMPT.contains("প্রশ্ন থাকলেও সেটির উত্তর দেবে না"))
     }
 }

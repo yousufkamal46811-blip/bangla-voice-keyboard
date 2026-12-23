@@ -38,7 +38,6 @@ import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -48,7 +47,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,14 +82,14 @@ class VoiceTypingController(
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recordingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val transcriptionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager: AudioManager? = appContext.getSystemService(AudioManager::class.java)
 
     private var audioFocusRequest: AudioFocusRequest? = null
     private var speechRecognizer: SpeechRecognizer? = null
-    private var fallbackCaptureJob: Job? = null
-    private var uploadJob: Job? = null
-    private var activeChunkChannel: Channel<ByteArray>? = null
+    private var recordingJob: Job? = null
+    private var transcriptionJob: Job? = null
 
     private val isRecordingFallback = AtomicBoolean(false)
     private val activeFlag = AtomicBoolean(false)
@@ -228,12 +226,10 @@ class VoiceTypingController(
         primarySawLiveAudio.set(false)
         mainHandler.removeCallbacks(silentStreamWatchdog)
 
-        activeChunkChannel?.cancel()
-        activeChunkChannel = null
-        fallbackCaptureJob?.cancel()
-        fallbackCaptureJob = null
-        uploadJob?.cancel()
-        uploadJob = null
+        recordingJob?.cancel()
+        recordingJob = null
+        transcriptionJob?.cancel()
+        transcriptionJob = null
 
         mainHandler.post {
             releaseSpeechRecognizer()
@@ -261,15 +257,14 @@ class VoiceTypingController(
         activeFlag.set(false)
         isRecordingFallback.set(false)
         mainHandler.removeCallbacksAndMessages(null)
-        activeChunkChannel?.cancel()
-        activeChunkChannel = null
-        fallbackCaptureJob?.cancel()
-        uploadJob?.cancel()
+        recordingJob?.cancel()
+        transcriptionJob?.cancel()
         mainHandler.post {
             releaseSpeechRecognizer()
             abandonVoiceAudioFocus()
         }
-        scope.cancel()
+        recordingScope.cancel()
+        transcriptionScope.cancel()
     }
 
     private fun startPrimarySpeechRecognizer() {
@@ -519,9 +514,7 @@ class VoiceTypingController(
             return
         }
 
-        activeChunkChannel?.cancel()
-        fallbackCaptureJob?.cancel()
-        uploadJob?.cancel()
+        recordingJob?.cancel()
 
         val mySessionId = sessionCounter.incrementAndGet()
         cancelledSessionFlag.set(false)
@@ -529,7 +522,7 @@ class VoiceTypingController(
         isRecordingFallback.set(true)
 
         val activeEngine = if (resolvedGemini) EngineType.GEMINI_AUDIO else EngineType.WHISPER_FALLBACK
-        val listeningStatus = reason ?: continuousListeningLabel(isBangla)
+        val initialStatus = reason ?: listeningDurationLabel(elapsedMs = 0L, isBangla = isBangla)
 
         emitState(
             VoiceUiState(
@@ -537,175 +530,95 @@ class VoiceTypingController(
                 isProcessing = false,
                 engine = activeEngine,
                 localeTag = locale,
-                statusText = listeningStatus,
+                statusText = initialStatus,
                 partialText = "",
                 rmsDb = 0f,
                 isFallback = !resolvedGemini,
             ),
         )
 
-        val chunkQueue = Channel<ByteArray>(Channel.UNLIMITED)
-        activeChunkChannel = chunkQueue
-
-        val inFlightChunks = AtomicInteger(0)
-        val committedAnyChunk = AtomicBoolean(false)
-        val captureInitFailed = AtomicBoolean(false)
-        val lastChunkError = AtomicReference<Throwable?>(null)
         val apiKey = if (resolvedGemini) geminiKey else sttKey
         val model = if (resolvedGemini) prefs.geminiModel else prefs.whisperModel
 
-        // Sequential FIFO consumer: guarantees chunks commit in exact spoken order while mic stays hot
-        uploadJob = scope.launch {
-            try {
-                for (rawChunkPcm in chunkQueue) {
-                    if (destroyedFlag.get() || cancelledSessionFlag.get() || sessionCounter.get() != mySessionId) {
-                        break
-                    }
-                    try {
-                        val normalizedPcm = normalizePcm16(rawChunkPcm)
-                        val rawTranscript = transcribePcmChunk(
-                            pcmBytes = normalizedPcm,
-                            useGeminiAudio = resolvedGemini,
-                            isGoogleStt = isGoogleStt,
-                            endpoint = endpoint,
-                            apiKey = apiKey,
-                            model = model,
-                            localeTag = locale,
-                            isBangla = isBangla,
-                        )
-                        val normalizedText = GeminiProofreader.normalizeBanglaVoiceText(rawTranscript).trim()
-                        if (normalizedText.isNotEmpty()) {
-                            val shouldProofread = !resolvedGemini &&
-                                prefs.autoProofreadVoice &&
-                                prefs.geminiApiKey.isNotBlank()
-                            val finalText = if (shouldProofread) {
-                                GeminiProofreader.proofread(normalizedText, prefs)
-                                    .getOrNull()
-                                    ?.trim()
-                                    ?.takeIf { it.isNotEmpty() }
-                                    ?: normalizedText
-                            } else {
-                                normalizedText
-                            }
+        // Dedicated recording job: captures the entire unbroken session into ONE ByteArrayOutputStream
+        recordingJob = recordingScope.launch {
+            val fullPcm = recordFullSessionPcmUnbroken(
+                sessionId = mySessionId,
+                isBangla = isBangla,
+            )
 
-                            if (!destroyedFlag.get() && !cancelledSessionFlag.get() && sessionCounter.get() == mySessionId) {
-                                withContext(Dispatchers.Main) {
-                                    if (!destroyedFlag.get() && !cancelledSessionFlag.get() && sessionCounter.get() == mySessionId) {
-                                        onCommitText(finalText)
-                                    }
-                                }
-                                committedAnyChunk.set(true)
-                            }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        lastChunkError.set(e)
-                    } finally {
-                        val remaining = inFlightChunks.decrementAndGet().coerceAtLeast(0)
-                        if (isRecordingFallback.get() &&
-                            !cancelledSessionFlag.get() &&
-                            !destroyedFlag.get() &&
-                            sessionCounter.get() == mySessionId
-                        ) {
-                            emitState(
-                                currentState.copy(
-                                    isListening = true,
-                                    isProcessing = false,
-                                    statusText = if (remaining > 0) {
-                                        backgroundTranscribingLabel(isBangla)
-                                    } else {
-                                        continuousListeningLabel(isBangla)
-                                    },
-                                ),
-                            )
-                        }
-                    }
-                }
-            } finally {
-                if (activeChunkChannel === chunkQueue) {
-                    activeChunkChannel = null
-                }
-                if (sessionCounter.get() == mySessionId) {
-                    abandonVoiceAudioFocus()
-                    activeFlag.set(false)
-                    if (!destroyedFlag.get() && !cancelledSessionFlag.get()) {
-                        when {
-                            committedAnyChunk.get() -> {
-                                emitState(
-                                    VoiceUiState(
-                                        isListening = false,
-                                        isProcessing = false,
-                                        engine = EngineType.IDLE,
-                                        localeTag = locale,
-                                        statusText = if (isBangla) "✅ লেখা হয়েছে" else "✅ Committed",
-                                        partialText = "",
-                                        rmsDb = 0f,
-                                        isFallback = false,
-                                    ),
-                                )
-                            }
-                            lastChunkError.get() != null -> {
-                                emitError(GeminiProofreader.formatShortUiError(lastChunkError.get()!!))
-                            }
-                            !captureInitFailed.get() -> {
-                                emitError(if (isBangla) "⚠️ অডিও শোনা যায়নি" else "⚠️ No audible speech")
-                            }
-                        }
-                    }
-                }
+            // Cancelled via ✕ or destroyed — do not transcribe
+            if (cancelledSessionFlag.get() || destroyedFlag.get() || sessionCounter.get() != mySessionId) {
+                return@launch
             }
-        }
 
-        // Continuous producer: keeps AudioRecord open uninterrupted across multi-minute dictation
-        fallbackCaptureJob = scope.launch {
-            try {
-                recordContinuousChunksToQueue(
-                    sessionId = mySessionId,
-                    chunkQueue = chunkQueue,
-                    inFlightChunks = inFlightChunks,
-                    captureInitFailed = captureInitFailed,
-                    activeEngine = activeEngine,
+            if (fullPcm == null) {
+                abandonVoiceAudioFocus()
+                activeFlag.set(false)
+                return@launch
+            }
+
+            if (fullPcm.size < MIN_VALID_PCM_BYTES) {
+                abandonVoiceAudioFocus()
+                activeFlag.set(false)
+                emitError(if (isBangla) "⚠️ অডিও শোনা যায়নি" else "⚠️ Recording too short")
+                return@launch
+            }
+
+            val normalizedPcm = normalizePcm16(fullPcm)
+
+            // Separate transcriptionScope ensures stopping recordingJob NEVER cancels an active Gemini HTTP call
+            emitState(
+                VoiceUiState(
+                    isListening = false,
+                    isProcessing = true,
+                    engine = activeEngine,
                     localeTag = locale,
-                    isBangla = isBangla,
+                    statusText = if (isBangla) "⏳ পুরো অডিও লেখা হচ্ছে..." else "⏳ Transcribing full audio...",
+                    partialText = "",
+                    rmsDb = 0f,
                     isFallback = !resolvedGemini,
-                )
-            } finally {
-                chunkQueue.close()
-            }
+                ),
+            )
+
+            launchFullSessionTranscription(
+                sessionId = mySessionId,
+                pcmBytes = normalizedPcm,
+                useGeminiAudio = resolvedGemini,
+                isGoogleStt = isGoogleStt,
+                endpoint = endpoint,
+                apiKey = apiKey,
+                model = model,
+                localeTag = locale,
+                isBangla = isBangla,
+            )
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun recordContinuousChunksToQueue(
+    private fun recordFullSessionPcmUnbroken(
         sessionId: Int,
-        chunkQueue: Channel<ByteArray>,
-        inFlightChunks: AtomicInteger,
-        captureInitFailed: AtomicBoolean,
-        activeEngine: EngineType,
-        localeTag: String,
         isBangla: Boolean,
-        isFallback: Boolean,
-    ) {
+    ): ByteArray? {
         val sampleRate = SAMPLE_RATE_HZ
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(sampleRate / 5)
+        ).coerceAtLeast(0)
+        val audioBufferSize = maxOf(minBuf * 4, MIN_AUDIO_RECORD_BUFFER_BYTES)
 
         val builtInMic = if (prefs.preferBuiltInMic) findBuiltInMic() else null
         var currentSource = MediaRecorder.AudioSource.VOICE_RECOGNITION
-        var initialRecord = createAudioRecord(currentSource, sampleRate, minBuf * 2, builtInMic)
+        var initialRecord = createAudioRecord(currentSource, sampleRate, audioBufferSize, builtInMic)
 
         if (initialRecord == null) {
             currentSource = MediaRecorder.AudioSource.MIC
-            initialRecord = createAudioRecord(currentSource, sampleRate, minBuf * 2, builtInMic)
+            initialRecord = createAudioRecord(currentSource, sampleRate, audioBufferSize, builtInMic)
         }
         if (initialRecord == null) {
-            captureInitFailed.set(true)
             emitError(if (isBangla) "অডিও রেকর্ডার চালু হয়নি" else "Failed to init AudioRecord")
-            return
+            return null
         }
 
         var audioRecord: AudioRecord = initialRecord
@@ -732,59 +645,56 @@ class VoiceTypingController(
             noiseSuppressor = null
         }
 
-        val chunkBuffer = ByteArrayOutputStream(sampleRate * 4)
-        val shortChunk = ShortArray(1024)
-        val byteChunk = ByteArray(shortChunk.size * 2)
-        val totalSilenceTimeoutMs = prefs.voiceAutoStopSeconds.coerceIn(
-            KeyboardPreferences.MIN_VOICE_AUTO_STOP_SECONDS,
-            KeyboardPreferences.MAX_VOICE_AUTO_STOP_SECONDS,
-        ) * 1_000L
-
-        var hasSpokenInChunk = false
+        // Single unbroken PCM buffer for the entire recording session — NEVER reset, NEVER skip frames
+        val fullSessionPcm = ByteArrayOutputStream(sampleRate * 2 * 10)
+        val readShorts = ShortArray(1024)
+        val readBytes = ByteArray(readShorts.size * 2)
 
         try {
             attachAudioEffects(audioRecord.audioSessionId)
             audioRecord.startRecording()
 
-            var probeWindowStartMs = System.currentTimeMillis()
+            val recordingStartMs = System.currentTimeMillis()
+            var probeWindowStartMs = recordingStartMs
             var probeMaxAbs = 0
             var switchedToMicFallback = (currentSource == MediaRecorder.AudioSource.MIC)
 
-            // Skip first 200ms after Mic tap (or failover) so key-tap / haptic vibration never inflates ambient floor
-            var ambientRmsSum = 0.0
-            var ambientRmsCount = 0
-            var ambientCalibrated = false
-            var thresholds = computeSpeechThresholds(DEFAULT_AMBIENT_RMS)
-
-            var chunkStartMs = probeWindowStartMs
-            var lastSpeechInChunkMs = 0L
-            var lastAnySpeechMs = probeWindowStartMs
+            var ambientRms = INITIAL_AMBIENT_RMS
+            var hasDetectedSpeech = false
+            var lastSpeechTimeMs = recordingStartMs
             var lastRmsEmitMs = 0L
+            var lastShownSecond = -1L
 
-            while (scope.isActive &&
+            while (recordingScope.isActive &&
                 isRecordingFallback.get() &&
                 !cancelledSessionFlag.get() &&
                 sessionCounter.get() == sessionId
             ) {
-                val readSamples = audioRecord.read(shortChunk, 0, shortChunk.size)
+                val readSamples = audioRecord.read(readShorts, 0, readShorts.size)
                 if (readSamples <= 0) continue
 
                 val now = System.currentTimeMillis()
+                val elapsedMs = (now - recordingStartMs).coerceAtLeast(0L)
+
                 var sumSquares = 0.0
-                var chunkPeak = 0
+                var framePeakAbs = 0
                 for (i in 0 until readSamples) {
-                    val sample = shortChunk[i]
-                    val absVal = abs(sample.toInt())
-                    if (absVal > chunkPeak) chunkPeak = absVal
+                    val sample = readShorts[i]
+                    val sampleInt = sample.toInt()
+                    val absVal = abs(sampleInt)
+                    if (absVal > framePeakAbs) framePeakAbs = absVal
                     sumSquares += sample.toDouble() * sample.toDouble()
                     val bIdx = i * 2
-                    byteChunk[bIdx] = (sample.toInt() and 0xFF).toByte()
-                    byteChunk[bIdx + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
+                    readBytes[bIdx] = (sampleInt and 0xFF).toByte()
+                    readBytes[bIdx + 1] = ((sampleInt shr 8) and 0xFF).toByte()
                 }
 
-                if (chunkPeak > probeMaxAbs) probeMaxAbs = chunkPeak
+                // Append EVERY captured PCM block unconditionally from millisecond 0 to stop
+                fullSessionPcm.write(readBytes, 0, readSamples * 2)
 
-                // Auto-switch from VOICE_RECOGNITION to MIC if stream stays all-zero on OriginOS
+                if (framePeakAbs > probeMaxAbs) probeMaxAbs = framePeakAbs
+
+                // OriginOS dead-stream failover: switch AudioSource without resetting fullSessionPcm
                 if (!switchedToMicFallback && now - probeWindowStartMs >= ZERO_STREAM_PROBE_MS && probeMaxAbs == 0) {
                     switchedToMicFallback = true
                     releaseAudioEffects()
@@ -794,119 +704,68 @@ class VoiceTypingController(
                     }
                     audioRecord.release()
 
-                    val micRecord = createAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, minBuf * 2, builtInMic)
+                    val micRecord = createAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, audioBufferSize, builtInMic)
                     if (micRecord == null) {
-                        captureInitFailed.set(true)
                         emitError(if (isBangla) "⚠️ মাইক সোর্স ব্যর্থ" else "⚠️ MIC source fallback failed")
-                        return
+                        return null
                     }
                     audioRecord = micRecord
                     attachAudioEffects(audioRecord.audioSessionId)
                     audioRecord.startRecording()
-                    chunkBuffer.reset()
-                    hasSpokenInChunk = false
                     probeWindowStartMs = System.currentTimeMillis()
-                    chunkStartMs = probeWindowStartMs
-                    lastSpeechInChunkMs = 0L
-                    lastAnySpeechMs = probeWindowStartMs
-                    ambientRmsSum = 0.0
-                    ambientRmsCount = 0
-                    ambientCalibrated = false
-                    thresholds = computeSpeechThresholds(DEFAULT_AMBIENT_RMS)
                     continue
                 }
 
-                chunkBuffer.write(byteChunk, 0, readSamples * 2)
+                // RMS/peak inspection is strictly for silence auto-stop tracking — NEVER discards audio
+                val frameRms = sqrt(sumSquares / readSamples).coerceAtLeast(1.0)
+                val isSpeechFrame = isSpeechActiveFrame(frameRms, framePeakAbs, ambientRms)
 
-                val rms = sqrt(sumSquares / readSamples).coerceAtLeast(1.0)
-                val dbfs = (20.0 * log10(rms / 32768.0)).toFloat().coerceIn(-55f, 0f)
-                val sinceProbeStartMs = now - probeWindowStartMs
-
-                // Calibrate ambient noise ONLY after skipping the first 200ms haptic/tap transient
-                if (!ambientCalibrated && sinceProbeStartMs >= CALIBRATION_SKIP_MS) {
-                    ambientRmsSum += rms
-                    ambientRmsCount++
-                    if (sinceProbeStartMs >= CALIBRATION_SKIP_MS + CALIBRATION_WINDOW_MS && ambientRmsCount > 0) {
-                        val avgAmbientRms = ambientRmsSum / ambientRmsCount
-                        thresholds = computeSpeechThresholds(avgAmbientRms)
-                        ambientCalibrated = true
-                    }
+                if (isSpeechFrame) {
+                    hasDetectedSpeech = true
+                    lastSpeechTimeMs = now
+                } else {
+                    ambientRms = updateAmbientEstimate(ambientRms, frameRms, framePeakAbs)
                 }
 
-                val isActiveSpeech = rms > thresholds.speechThresholdRms || rms > SPEECH_RMS_CEILING
-                val isQuietFrame = rms <= thresholds.silenceThresholdRms
-
-                if (isActiveSpeech) {
-                    if (!hasSpokenInChunk) {
-                        chunkStartMs = now
-                    }
-                    hasSpokenInChunk = true
-                    lastSpeechInChunkMs = now
-                    lastAnySpeechMs = now
-                }
-
-                // Seamless background chunk flush while AudioRecord stays continuously open
-                if (hasSpokenInChunk) {
-                    val pauseAfterSpeechMs = if (lastSpeechInChunkMs > 0L) now - lastSpeechInChunkMs else 0L
-                    val activeChunkDurationMs = now - chunkStartMs
-
-                    val pauseFlushReady = isQuietFrame && pauseAfterSpeechMs >= CHUNK_PAUSE_FLUSH_MS
-                    val longChunkFlushReady = activeChunkDurationMs >= CHUNK_MAX_SOFT_MS &&
-                        (!isActiveSpeech || activeChunkDurationMs >= CHUNK_MAX_HARD_MS)
-
-                    if (pauseFlushReady || longChunkFlushReady) {
-                        val completedPcm = chunkBuffer.toByteArray()
-                        chunkBuffer.reset()
-                        hasSpokenInChunk = false
-                        chunkStartMs = now
-                        lastSpeechInChunkMs = 0L
-
-                        if (completedPcm.size >= MIN_VALID_PCM_BYTES && measurePeakAbs(completedPcm) >= MIN_AUDIBLE_PEAK) {
-                            inFlightChunks.incrementAndGet()
-                            chunkQueue.trySend(completedPcm)
-                            if (sessionCounter.get() == sessionId && !cancelledSessionFlag.get()) {
-                                emitState(
-                                    currentState.copy(
-                                        isListening = true,
-                                        isProcessing = false,
-                                        statusText = backgroundTranscribingLabel(isBangla),
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                } else if (chunkBuffer.size() > IDLE_ROLLING_CAP_BYTES) {
-                    // Keep 1 second of pre-roll audio during long silent gaps without unbounded RAM growth
-                    val currentBytes = chunkBuffer.toByteArray()
-                    chunkBuffer.reset()
-                    val keepFrom = (currentBytes.size - IDLE_PREROLL_KEEP_BYTES).coerceAtLeast(0)
-                    chunkBuffer.write(currentBytes, keepFrom, currentBytes.size - keepFrom)
-                }
-
-                // Auto-stop ONLY after prolonged complete silence (default 18s continuous, or 6s hands-free)
-                if (now - lastAnySpeechMs >= totalSilenceTimeoutMs) {
-                    isRecordingFallback.set(false)
-                    break
-                }
-
-                if (now - lastRmsEmitMs >= 45L && sessionCounter.get() == sessionId && !cancelledSessionFlag.get()) {
+                val elapsedSec = elapsedMs / 1_000L
+                val shouldEmitTimer = elapsedSec != lastShownSecond
+                val shouldEmitMeter = now - lastRmsEmitMs >= 50L
+                if ((shouldEmitTimer || shouldEmitMeter) &&
+                    sessionCounter.get() == sessionId &&
+                    !cancelledSessionFlag.get()
+                ) {
                     lastRmsEmitMs = now
+                    lastShownSecond = elapsedSec
+                    val dbfs = (20.0 * log10(frameRms / 32768.0)).toFloat().coerceIn(-55f, 0f)
                     val normalizedDb = ((dbfs + 55f) / 55f) * 12f - 2f
                     emitState(
                         currentState.copy(
+                            isListening = true,
+                            isProcessing = false,
+                            statusText = listeningDurationLabel(elapsedMs, isBangla),
                             rmsDb = normalizedDb,
                         ),
                     )
+                }
+
+                // Auto-stop ONLY on generous silence limits or hard 3-minute session cap
+                if (shouldAutoStopRecording(
+                        hasDetectedSpeech = hasDetectedSpeech,
+                        elapsedMs = elapsedMs,
+                        silenceSinceLastSpeechMs = now - lastSpeechTimeMs,
+                    )
+                ) {
+                    isRecordingFallback.set(false)
+                    break
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!cancelledSessionFlag.get() && sessionCounter.get() == sessionId) {
-                captureInitFailed.set(true)
                 emitError("⚠️ ${e.localizedMessage?.take(32) ?: "Audio capture failed"}")
             }
-            return
+            return null
         } finally {
             releaseAudioEffects()
             try {
@@ -917,37 +776,11 @@ class VoiceTypingController(
             isRecordingFallback.set(false)
         }
 
-        // Clean manual finish (✓ / Mic tap) or silence-timeout finish: enqueue remaining spoken tail
-        if (!cancelledSessionFlag.get() && !destroyedFlag.get() && sessionCounter.get() == sessionId) {
-            val remainingPcm = chunkBuffer.toByteArray()
-            val remainingDurationMs = (remainingPcm.size.toLong() * 1_000L) / (SAMPLE_RATE_HZ * 2L)
-            val shouldEnqueueTail = (hasSpokenInChunk || remainingDurationMs >= MIN_MANUAL_FLUSH_DURATION_MS) &&
-                remainingPcm.size >= MIN_VALID_PCM_BYTES &&
-                measurePeakAbs(remainingPcm) >= MIN_AUDIBLE_PEAK
-
-            if (shouldEnqueueTail) {
-                inFlightChunks.incrementAndGet()
-                chunkQueue.trySend(remainingPcm)
-            }
-
-            if (inFlightChunks.get() > 0) {
-                emitState(
-                    VoiceUiState(
-                        isListening = false,
-                        isProcessing = true,
-                        engine = activeEngine,
-                        localeTag = localeTag,
-                        statusText = if (isBangla) "⏳ শেষ অংশ লেখা হচ্ছে..." else "⏳ Finishing final part...",
-                        partialText = "",
-                        rmsDb = 0f,
-                        isFallback = isFallback,
-                    ),
-                )
-            }
-        }
+        return fullSessionPcm.toByteArray()
     }
 
-    private fun transcribePcmChunk(
+    private fun launchFullSessionTranscription(
+        sessionId: Int,
         pcmBytes: ByteArray,
         useGeminiAudio: Boolean,
         isGoogleStt: Boolean,
@@ -956,43 +789,78 @@ class VoiceTypingController(
         model: String,
         localeTag: String,
         isBangla: Boolean,
-    ): String {
-        return when {
-            useGeminiAudio -> {
-                val wavBytes = buildWavBytes(pcmBytes, SAMPLE_RATE_HZ)
-                postToGeminiAudio(wavBytes, apiKey, model, isBangla = isBangla)
-            }
-            isGoogleStt -> postToGoogleCloudStt(pcmBytes, apiKey, localeTag)
-            else -> {
-                val wavBytes = buildWavBytes(pcmBytes, SAMPLE_RATE_HZ)
-                val langCode = if (isBangla) "bn" else "en"
-                postToWhisperApi(wavBytes, endpoint, apiKey, model, langCode)
+    ) {
+        transcriptionJob?.cancel()
+        transcriptionJob = transcriptionScope.launch {
+            try {
+                val rawTranscript = when {
+                    useGeminiAudio -> {
+                        val wavBytes = buildWavBytes(pcmBytes, SAMPLE_RATE_HZ)
+                        postToGeminiAudio(wavBytes, apiKey, model, isBangla = isBangla)
+                    }
+                    isGoogleStt -> postToGoogleCloudStt(pcmBytes, apiKey, localeTag)
+                    else -> {
+                        val wavBytes = buildWavBytes(pcmBytes, SAMPLE_RATE_HZ)
+                        val langCode = if (isBangla) "bn" else "en"
+                        postToWhisperApi(wavBytes, endpoint, apiKey, model, langCode)
+                    }
+                }
+
+                if (destroyedFlag.get() || cancelledSessionFlag.get() || sessionCounter.get() != sessionId) {
+                    return@launch
+                }
+
+                val normalizedText = GeminiProofreader.normalizeBanglaVoiceText(rawTranscript).trim()
+                if (normalizedText.isEmpty()) {
+                    emitError(if (isBangla) "⚠️ অডিও শোনা যায়নি" else "⚠️ Empty transcript")
+                    return@launch
+                }
+
+                val shouldProofread = !useGeminiAudio &&
+                    prefs.autoProofreadVoice &&
+                    prefs.geminiApiKey.isNotBlank()
+                val finalText = if (shouldProofread) {
+                    GeminiProofreader.proofread(normalizedText, prefs)
+                        .getOrNull()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: normalizedText
+                } else {
+                    normalizedText
+                }
+
+                if (!destroyedFlag.get() && !cancelledSessionFlag.get() && sessionCounter.get() == sessionId) {
+                    withContext(Dispatchers.Main) {
+                        if (!destroyedFlag.get() && !cancelledSessionFlag.get() && sessionCounter.get() == sessionId) {
+                            onCommitText(finalText)
+                        }
+                    }
+                    emitState(
+                        VoiceUiState(
+                            isListening = false,
+                            isProcessing = false,
+                            engine = EngineType.IDLE,
+                            localeTag = localeTag,
+                            statusText = if (isBangla) "✅ লেখা হয়েছে" else "✅ Committed",
+                            partialText = "",
+                            rmsDb = 0f,
+                            isFallback = false,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!destroyedFlag.get() && !cancelledSessionFlag.get() && sessionCounter.get() == sessionId) {
+                    emitError(GeminiProofreader.formatShortUiError(e))
+                }
+            } finally {
+                if (sessionCounter.get() == sessionId) {
+                    abandonVoiceAudioFocus()
+                    activeFlag.set(false)
+                }
             }
         }
-    }
-
-    private fun continuousListeningLabel(isBangla: Boolean): String = if (isBangla) {
-        "🎙️ শুনছি... (থামাতে ✓ বা মাইক চাপুন)"
-    } else {
-        "🎙️ Listening... (tap ✓ or mic to finish)"
-    }
-
-    private fun backgroundTranscribingLabel(isBangla: Boolean): String = if (isBangla) {
-        "🎙️ শুনছি • আগের অংশ লেখা হচ্ছে..."
-    } else {
-        "🎙️ Listening • writing previous part..."
-    }
-
-    private fun measurePeakAbs(pcmBytes: ByteArray): Int {
-        val sampleCount = pcmBytes.size / 2
-        var peak = 0
-        for (i in 0 until sampleCount) {
-            val lo = pcmBytes[i * 2].toInt() and 0xFF
-            val hi = pcmBytes[i * 2 + 1].toInt()
-            val absVal = abs((hi shl 8) or lo)
-            if (absVal > peak) peak = absVal
-        }
-        return peak
     }
 
     internal fun normalizePcm16(pcmBytes: ByteArray): ByteArray {
@@ -1006,9 +874,9 @@ class VoiceTypingController(
             val absVal = abs(sample)
             if (absVal > peak) peak = absVal
         }
-        // Smoothly boost quiet voice peaks between 350..18000 toward 24000
-        if (peak !in 350..18_000) return pcmBytes
-        val gain = (24_000f / peak.toFloat()).coerceAtMost(8f)
+        // Smoothly boost quiet voice peaks between 300..18000 toward 24000 across the entire clip
+        if (peak !in NORMALIZE_MIN_PEAK..NORMALIZE_MAX_PEAK) return pcmBytes
+        val gain = (NORMALIZE_TARGET_PEAK.toFloat() / peak.toFloat()).coerceAtMost(8f)
         val boosted = ByteArray(pcmBytes.size)
         for (i in 0 until sampleCount) {
             val lo = pcmBytes[i * 2].toInt() and 0xFF
@@ -1057,9 +925,9 @@ class VoiceTypingController(
         isBangla: Boolean,
     ): String {
         val prompt = if (isBangla) {
-            "নিচের অডিওটি মনোযোগ দিয়ে শুনে প্রমিত ও স্বাভাবিক বাংলায় (সঠিক বানান, যুক্তবর্ণ ও যতিচিহ্নসহ) হুবহু লিখে দিন। বাংলার ভেতরে প্রচলিত ইংরেজি শব্দ বাংলা হরফেই স্বাভাবিক বানানে লিখুন। অতিরিক্ত কোনো ব্যাখ্যা বা উদ্ধৃতি চিহ্ন ছাড়া শুধু মূল কথাটুকু লিখুন।"
+            BANGLA_VERBATIM_PROMPT
         } else {
-            "Listen carefully to the audio and transcribe it accurately in natural, well-punctuated English. Output ONLY the spoken text without any quotes, markdown, or extra commentary."
+            ENGLISH_VERBATIM_PROMPT
         }
         val base64Wav = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
         val parts = JSONArray()
@@ -1082,6 +950,7 @@ class VoiceTypingController(
             parts = parts,
             connectTimeoutMs = GEMINI_AUDIO_CONNECT_TIMEOUT_MS,
             readTimeoutMs = GEMINI_AUDIO_READ_TIMEOUT_MS,
+            maxOutputTokens = GEMINI_AUDIO_MAX_OUTPUT_TOKENS,
         )
         if (response.modelUsed != prefs.geminiModel) {
             prefs.geminiModel = response.modelUsed
@@ -1138,7 +1007,8 @@ class VoiceTypingController(
             ),
         )
 
-        uploadJob = scope.launch {
+        transcriptionJob?.cancel()
+        transcriptionJob = transcriptionScope.launch {
             val proofreadResult = GeminiProofreader.proofread(normalized, prefs)
             val finalText = proofreadResult.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: normalized
             activeFlag.set(false)
@@ -1177,8 +1047,8 @@ class VoiceTypingController(
             doOutput = true
             doInput = true
             useCaches = false
-            connectTimeout = 15_000
-            readTimeout = 35_000
+            connectTimeout = GEMINI_AUDIO_CONNECT_TIMEOUT_MS
+            readTimeout = GEMINI_AUDIO_READ_TIMEOUT_MS
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
@@ -1241,8 +1111,8 @@ class VoiceTypingController(
             requestMethod = "POST"
             doOutput = true
             doInput = true
-            connectTimeout = 15_000
-            readTimeout = 35_000
+            connectTimeout = GEMINI_AUDIO_CONNECT_TIMEOUT_MS
+            readTimeout = GEMINI_AUDIO_READ_TIMEOUT_MS
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
 
@@ -1474,45 +1344,78 @@ class VoiceTypingController(
         }
     }
 
-    internal data class SpeechThresholds(
-        val ambientRms: Double,
-        val speechThresholdRms: Double,
-        val silenceThresholdRms: Double,
-    )
-
     companion object {
         private const val SAMPLE_RATE_HZ = 16_000
+        private const val MIN_AUDIO_RECORD_BUFFER_BYTES = 32_000
         private const val SILENT_WATCHDOG_MS = 3_000L
         private const val ZERO_STREAM_PROBE_MS = 450L
-        internal const val CALIBRATION_SKIP_MS = 200L
-        internal const val CALIBRATION_WINDOW_MS = 300L
-        internal const val AMBIENT_RMS_FLOOR = 40.0
-        internal const val AMBIENT_RMS_CEILING = 400.0
-        private const val DEFAULT_AMBIENT_RMS = 140.0
-        internal const val MIN_SPEECH_RMS = 260.0
-        internal const val SPEECH_RMS_CEILING = 520.0
-        internal const val CHUNK_PAUSE_FLUSH_MS = 2_600L
-        internal const val CHUNK_MAX_SOFT_MS = 26_000L
-        internal const val CHUNK_MAX_HARD_MS = 30_000L
-        internal const val MIN_MANUAL_FLUSH_DURATION_MS = 450L
-        private const val IDLE_ROLLING_CAP_BYTES = SAMPLE_RATE_HZ * 2 * 5
-        private const val IDLE_PREROLL_KEEP_BYTES = SAMPLE_RATE_HZ * 2 * 1
-        private const val MIN_VALID_PCM_BYTES = 3_200
-        private const val MIN_AUDIBLE_PEAK = 120
-        private const val GEMINI_AUDIO_CONNECT_TIMEOUT_MS = 12_000
-        private const val GEMINI_AUDIO_READ_TIMEOUT_MS = 22_000
+
+        internal const val MAX_RECORDING_DURATION_MS = 180_000L
+        internal const val POST_SPEECH_PAUSE_STOP_MS = 5_000L
+        internal const val NO_SPEECH_INITIAL_TIMEOUT_MS = 15_000L
+
+        internal const val AMBIENT_RMS_FLOOR = 20.0
+        internal const val AMBIENT_RMS_CEILING = 200.0
+        private const val INITIAL_AMBIENT_RMS = 80.0
+        internal const val MIN_SPEECH_RMS_THRESHOLD = 110.0
+        internal const val SPEECH_PEAK_THRESHOLD = 600
+
+        internal const val MIN_VALID_PCM_BYTES = 3_200
+        private const val NORMALIZE_MIN_PEAK = 300
+        private const val NORMALIZE_MAX_PEAK = 18_000
+        private const val NORMALIZE_TARGET_PEAK = 24_000
+
+        internal const val GEMINI_AUDIO_CONNECT_TIMEOUT_MS = 15_000
+        internal const val GEMINI_AUDIO_READ_TIMEOUT_MS = 45_000
+        internal const val GEMINI_AUDIO_MAX_OUTPUT_TOKENS = 4096
         private const val GOOGLE_STT_ENDPOINT = "https://speech.googleapis.com/v1/speech:recognize"
 
-        internal fun computeSpeechThresholds(rawAmbientRms: Double): SpeechThresholds {
-            val clampedAmbient = rawAmbientRms.coerceIn(AMBIENT_RMS_FLOOR, AMBIENT_RMS_CEILING)
-            val speechThreshold = maxOf(clampedAmbient * 1.3, MIN_SPEECH_RMS).coerceAtMost(SPEECH_RMS_CEILING)
-            val silenceThreshold = maxOf(clampedAmbient * 1.15, speechThreshold * 0.78)
-                .coerceAtMost(speechThreshold - 30.0)
-            return SpeechThresholds(
-                ambientRms = clampedAmbient,
-                speechThresholdRms = speechThreshold,
-                silenceThresholdRms = silenceThreshold,
-            )
+        internal const val BANGLA_VERBATIM_PROMPT =
+            "তুমি একটি নির্ভুল Speech-to-Text ট্রান্সক্রিপশন ইঞ্জিন। এই অডিও ক্লিপটির একদম শুরু (০ সেকেন্ড) থেকে শেষ পর্যন্ত প্রতিটি কথা মনোযোগ দিয়ে শুনে শুরু বা মাঝখানের একটি শব্দও বাদ না দিয়ে প্রমিত ও স্বাভাবিক বাংলায় (সঠিক বানান ও যতিচিহ্নসহ) হুবহু লিখে দাও। অডিওতে কোনো প্রশ্ন থাকলেও সেটির উত্তর দেবে না—বক্তা যা বলেছেন শুধু সেটাই শুরু থেকে শেষ পর্যন্ত লিখবে। অতিরিক্ত কোনো ব্যাখ্যা বা উদ্ধৃতি চিহ্ন দেবে না।"
+
+        internal const val ENGLISH_VERBATIM_PROMPT =
+            "You are an accurate Speech-to-Text transcription engine. Listen carefully to this entire audio clip from the very beginning (0 seconds) to the very end and transcribe every spoken word verbatim in natural, well-punctuated English without omitting any word from the beginning or middle. If the audio contains a question, do NOT answer it—only transcribe exactly what the speaker said from start to finish. Do not add any commentary, markdown, or quotation marks."
+
+        internal fun computeSpeechActivityThreshold(ambientRms: Double): Double {
+            val clampedAmbient = ambientRms.coerceIn(0.0, AMBIENT_RMS_CEILING)
+            return maxOf(MIN_SPEECH_RMS_THRESHOLD, clampedAmbient * 1.35)
+        }
+
+        internal fun isSpeechActiveFrame(frameRms: Double, framePeakAbs: Int, ambientRms: Double): Boolean {
+            return frameRms > computeSpeechActivityThreshold(ambientRms) || framePeakAbs > SPEECH_PEAK_THRESHOLD
+        }
+
+        internal fun updateAmbientEstimate(currentAmbient: Double, frameRms: Double, framePeakAbs: Int): Double {
+            if (framePeakAbs > SPEECH_PEAK_THRESHOLD) return currentAmbient.coerceIn(AMBIENT_RMS_FLOOR, AMBIENT_RMS_CEILING)
+            val blended = (currentAmbient * 0.9) + (frameRms * 0.1)
+            return blended.coerceIn(AMBIENT_RMS_FLOOR, AMBIENT_RMS_CEILING)
+        }
+
+        internal fun shouldAutoStopRecording(
+            hasDetectedSpeech: Boolean,
+            elapsedMs: Long,
+            silenceSinceLastSpeechMs: Long,
+        ): Boolean {
+            if (elapsedMs >= MAX_RECORDING_DURATION_MS) return true
+            if (hasDetectedSpeech && silenceSinceLastSpeechMs >= POST_SPEECH_PAUSE_STOP_MS) return true
+            if (!hasDetectedSpeech && elapsedMs >= NO_SPEECH_INITIAL_TIMEOUT_MS) return true
+            return false
+        }
+
+        internal fun formatElapsedDuration(elapsedMs: Long): String {
+            val totalSeconds = (elapsedMs.coerceAtLeast(0L) / 1_000L)
+            val minutes = totalSeconds / 60L
+            val seconds = totalSeconds % 60L
+            return "$minutes:${seconds.toString().padStart(2, '0')}"
+        }
+
+        internal fun listeningDurationLabel(elapsedMs: Long, isBangla: Boolean): String {
+            val formatted = formatElapsedDuration(elapsedMs)
+            return if (isBangla) {
+                "🎙️ শুনছি ($formatted)... থামাতে ✓ চাপুন"
+            } else {
+                "🎙️ Listening ($formatted)... tap ✓ to finish"
+            }
         }
     }
 }

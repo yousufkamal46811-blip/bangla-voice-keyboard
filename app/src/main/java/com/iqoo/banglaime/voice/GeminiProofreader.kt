@@ -19,7 +19,7 @@ object GeminiProofreader {
     private const val READ_TIMEOUT_MS = 16_000
     private const val TEST_CONNECT_TIMEOUT_MS = 10_000
     private const val TEST_READ_TIMEOUT_MS = 15_000
-    private const val DEFAULT_MAX_OUTPUT_TOKENS = 2048
+    private const val DEFAULT_MAX_OUTPUT_TOKENS = 4096
     private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
     data class GeminiResponse(
@@ -145,6 +145,7 @@ object GeminiProofreader {
         parts: JSONArray,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        maxOutputTokens: Int = DEFAULT_MAX_OUTPUT_TOKENS,
     ): GeminiResponse {
         val cleanKey = KeyboardPreferences.sanitizeGeminiApiKey(apiKey)
         if (cleanKey.isEmpty()) {
@@ -166,6 +167,7 @@ object GeminiProofreader {
                     parts = parts,
                     connectTimeoutMs = connectTimeoutMs,
                     readTimeoutMs = readTimeoutMs,
+                    maxOutputTokens = maxOutputTokens,
                 )
                 val parsedText = extractCandidateTextOrThrow(responseBody)
                 return GeminiResponse(text = parsedText, modelUsed = model)
@@ -192,6 +194,7 @@ object GeminiProofreader {
         parts: JSONArray,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        maxOutputTokens: Int = DEFAULT_MAX_OUTPUT_TOKENS,
     ): String {
         val cleanModel = KeyboardPreferences.sanitizeGeminiModel(model)
         val encodedKey = URLEncoder.encode(apiKey, Charsets.UTF_8.name())
@@ -209,7 +212,7 @@ object GeminiProofreader {
 
         val genConfig = JSONObject().apply {
             put("temperature", 0.1)
-            put("maxOutputTokens", DEFAULT_MAX_OUTPUT_TOKENS)
+            put("maxOutputTokens", maxOutputTokens)
         }
 
         val payload = JSONObject().apply {
