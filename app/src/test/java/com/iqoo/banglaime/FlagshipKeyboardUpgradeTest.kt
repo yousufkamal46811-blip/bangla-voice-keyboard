@@ -1,5 +1,8 @@
 package com.iqoo.banglaime
 
+import android.text.InputType
+import com.iqoo.banglaime.clipboard.ClipboardRepository
+import com.iqoo.banglaime.ime.ImeService
 import com.iqoo.banglaime.ime.KeyAction
 import com.iqoo.banglaime.ime.KeyLayer
 import com.iqoo.banglaime.ime.KeyboardLayoutBuilder
@@ -12,6 +15,8 @@ import com.iqoo.banglaime.ui.StickerSender
 import com.iqoo.banglaime.voice.GeminiProofreader
 import com.iqoo.banglaime.voice.VoiceTypingController
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -255,5 +260,70 @@ class FlagshipKeyboardUpgradeTest {
         // Exact verbatim Bangla prompt preserved
         assertTrue(VoiceTypingController.BANGLA_VERBATIM_PROMPT.contains("০ সেকেন্ড"))
         assertTrue(VoiceTypingController.BANGLA_VERBATIM_PROMPT.contains("প্রশ্ন থাকলেও সেটির উত্তর দেবে না"))
+    }
+
+    @Test
+    fun dailyDriverStabilityAndEdgeCasesAreCorrect() {
+        // 1. Clipboard 100k limit, 6.5h TTL, and SHA-256 deduplication hash
+        assertEquals(100_000, ClipboardRepository.MAX_CLIP_LENGTH)
+        assertEquals(23_400_000L, KeyboardPreferences.DEFAULT_CLIPBOARD_TTL_MS)
+        assertEquals(390, KeyboardPreferences.DEFAULT_CLIPBOARD_TTL_MINUTES)
+        val longA = "a".repeat(50_000) + "1"
+        val longB = "a".repeat(50_000) + "2"
+        val hashA1 = ClipboardRepository.computeContentHash(longA)
+        val hashA2 = ClipboardRepository.computeContentHash(longA)
+        val hashB = ClipboardRepository.computeContentHash(longB)
+        assertEquals(64, hashA1.length)
+        assertEquals(hashA1, hashA2)
+        assertNotEquals(hashA1, hashB)
+
+        // 2. Password, Email, URL & Numeric field guards
+        assertTrue(ImeService.isPasswordInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD))
+        assertTrue(ImeService.isPasswordInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD))
+        assertTrue(ImeService.isPasswordInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+        assertTrue(ImeService.isPasswordInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD))
+        assertFalse(ImeService.isPasswordInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL))
+
+        assertTrue(ImeService.isEmailOrUrlInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS))
+        assertTrue(ImeService.isEmailOrUrlInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS))
+        assertTrue(ImeService.isEmailOrUrlInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI))
+        assertFalse(ImeService.isEmailOrUrlInputType(InputType.TYPE_CLASS_TEXT))
+
+        assertTrue(ImeService.isNumericInputType(InputType.TYPE_CLASS_NUMBER))
+        assertTrue(ImeService.isNumericInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD))
+        assertTrue(ImeService.isNumericInputType(InputType.TYPE_CLASS_PHONE))
+        assertFalse(ImeService.isNumericInputType(InputType.TYPE_CLASS_TEXT))
+
+        // 3. Avro ghost/duplicate reset on WhatsApp Send & cursor jump
+        assertTrue(ImeService.shouldClearComposingOnSelection(0, 0, 0, 5))
+        assertTrue(ImeService.shouldClearComposingOnSelection(12, 12, 2, 7))
+        assertTrue(ImeService.shouldClearComposingOnSelection(1, 1, 2, 7))
+        assertFalse(ImeService.shouldClearComposingOnSelection(5, 5, 2, 7))
+        assertTrue(ImeService.shouldClearComposingOnSelection(0, 0, -1, -1))
+
+        // 4. Direct Bangla (Probhat) smart initial vowel conversion for all 10 kars
+        val karPairs = listOf(
+            "া" to "আ", "ি" to "ই", "ী" to "ঈ", "ু" to "উ", "ূ" to "ঊ",
+            "ৃ" to "ঋ", "ে" to "এ", "ৈ" to "ঐ", "ো" to "ও", "ৌ" to "ঔ",
+        )
+        karPairs.forEach { (kar, vowel) ->
+            assertEquals(vowel, ImeService.resolveProbhatInput(kar, null))
+            assertEquals(vowel, ImeService.resolveProbhatInput(kar, ' '))
+            assertEquals(vowel, ImeService.resolveProbhatInput(kar, '\n'))
+            assertEquals(vowel, ImeService.resolveProbhatInput(kar, '।'))
+            assertEquals(kar, ImeService.resolveProbhatInput(kar, 'ক'))
+        }
+        assertEquals("ক", ImeService.resolveProbhatInput("ক", null))
+
+        // 5. Smart voice spacing
+        assertEquals("আমি ভালো আছি", ImeService.formatSmartVoiceCommit("আমি ভালো আছি", null))
+        assertEquals("আমি ভালো আছি", ImeService.formatSmartVoiceCommit("আমি ভালো আছি", ' '))
+        assertEquals(" আমি ভালো আছি", ImeService.formatSmartVoiceCommit("আমি ভালো আছি", '।'))
+        assertEquals(" hello", ImeService.formatSmartVoiceCommit("hello", 'a'))
+
+        // 6. Landscape IME total height capped to 46% of screen height
+        // screenHeight = 1000px -> max total = 460px, topBar = 100px -> max body = 360px
+        assertEquals(360, ImeService.computeLandscapeBodyHeightPx(1000, 500, 100))
+        assertEquals(280, ImeService.computeLandscapeBodyHeightPx(1000, 280, 100))
     }
 }

@@ -38,6 +38,12 @@ class VoiceWaveformView @JvmOverloads constructor(
     private var emeraldShader: LinearGradient? = null
     private var amberShader: LinearGradient? = null
 
+    init {
+        isSoundEffectsEnabled = false
+    }
+
+    override fun playSoundEffect(soundConstant: Int) = Unit
+
     fun pushRmsLevel(rmsDb: Float, isFallback: Boolean) {
         isFallbackMode = isFallback
         // Support Android SpeechRecognizer (~ -2f..10f) and raw dB levels cleanly

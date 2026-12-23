@@ -67,7 +67,7 @@ class EmojiPanelView(
 
     init {
         orientation = VERTICAL
-        isSoundEffectsEnabled = prefs.keySoundEnabled
+        isSoundEffectsEnabled = false
         setBackgroundColor(theme.background)
         setPadding(dp(6), dp(4), dp(6), dp(4))
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -85,7 +85,7 @@ class EmojiPanelView(
             val btn = TextView(context).apply {
                 text = cat.label
                 gravity = Gravity.CENTER
-                isSoundEffectsEnabled = prefs.keySoundEnabled
+                isSoundEffectsEnabled = false
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(10), dp(4), dp(10), dp(4))
@@ -93,7 +93,7 @@ class EmojiPanelView(
                     marginEnd = dp(6)
                 }
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                     selectCategory(cat)
                 }
             }
@@ -141,7 +141,7 @@ class EmojiPanelView(
             TextView(context).apply {
                 text = "ABC / কখগ"
                 gravity = Gravity.CENTER
-                isSoundEffectsEnabled = prefs.keySoundEnabled
+                isSoundEffectsEnabled = false
                 setTextColor(theme.keyText)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -149,7 +149,7 @@ class EmojiPanelView(
                 setPadding(dp(14), 0, dp(14), 0)
                 layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(34))
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                     listener.onClose()
                 }
             },
@@ -159,7 +159,10 @@ class EmojiPanelView(
         addView(footer)
 
         selectCategory(Category.VIRAL)
+        muteAllClickSoundsRecursively()
     }
+
+    override fun playSoundEffect(soundConstant: Int) = Unit
 
     override fun onDetachedFromWindow() {
         backspaceJob?.cancel()
@@ -204,13 +207,13 @@ class EmojiPanelView(
         setColorFilter(theme.keyText)
         scaleType = ImageView.ScaleType.CENTER_INSIDE
         contentDescription = "Backspace"
-        isSoundEffectsEnabled = prefs.keySoundEnabled
+        isSoundEffectsEnabled = false
         background = theme.keyDrawable(dp(8).toFloat(), theme.keySpecialBackground)
         layoutParams = LayoutParams(dp(54), dp(34))
         setOnTouchListener { v, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    v.performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                     listener.onBackspace()
                     backspaceJob?.cancel()
                     backspaceJob = scope.launch {
@@ -256,10 +259,10 @@ class EmojiPanelView(
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             return when (viewType) {
                 TYPE_STICKER -> {
-                    val card = LinearLayout(parent.context).apply {
+                    val card = SilentLinearLayout(parent.context).apply {
                         orientation = HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        isSoundEffectsEnabled = prefs.keySoundEnabled
+                        isSoundEffectsEnabled = false
                         setPadding(dp(10), dp(8), dp(10), dp(8))
                         layoutParams = RecyclerView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -286,9 +289,9 @@ class EmojiPanelView(
                     StickerHolder(card, emojiTv, captionTv)
                 }
                 TYPE_COMBO -> {
-                    val tv = TextView(parent.context).apply {
+                    val tv = SilentTextView(parent.context).apply {
                         gravity = Gravity.CENTER
-                        isSoundEffectsEnabled = prefs.keySoundEnabled
+                        isSoundEffectsEnabled = false
                         setTextColor(theme.keyText)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                         typeface = Typeface.DEFAULT_BOLD
@@ -305,9 +308,9 @@ class EmojiPanelView(
                     TextCellHolder(tv)
                 }
                 else -> {
-                    val tv = TextView(parent.context).apply {
+                    val tv = SilentTextView(parent.context).apply {
                         gravity = Gravity.CENTER
-                        isSoundEffectsEnabled = prefs.keySoundEnabled
+                        isSoundEffectsEnabled = false
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
                         layoutParams = RecyclerView.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -326,7 +329,7 @@ class EmojiPanelView(
                     val h = holder as TextCellHolder
                     h.tv.text = item.value
                     h.tv.setOnClickListener {
-                        it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        it.performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                         onEmojiClick(item.value)
                     }
                 }
@@ -334,7 +337,7 @@ class EmojiPanelView(
                     val h = holder as TextCellHolder
                     h.tv.text = item.value
                     h.tv.setOnClickListener {
-                        it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        it.performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                         onComboClick(item.value)
                     }
                 }
@@ -351,7 +354,7 @@ class EmojiPanelView(
                         setStroke(dp(1), Color.argb(120, 255, 255, 255))
                     }
                     h.card.setOnClickListener {
-                        it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        it.performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                         onStickerClick(s)
                     }
                 }

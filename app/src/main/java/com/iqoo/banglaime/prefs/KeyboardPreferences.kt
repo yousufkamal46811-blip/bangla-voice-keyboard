@@ -10,6 +10,16 @@ class KeyboardPreferences(context: Context) {
         Context.MODE_PRIVATE,
     )
 
+    init {
+        // Permanently purge any legacy key-sound preference keys so audio clicks can never re-enable
+        if (prefs.contains(LEGACY_KEY_SOUND_ENABLED) || prefs.contains(LEGACY_KEY_SOUND_ENABLED_V2)) {
+            prefs.edit()
+                .remove(LEGACY_KEY_SOUND_ENABLED)
+                .remove(LEGACY_KEY_SOUND_ENABLED_V2)
+                .apply()
+        }
+    }
+
     var typingMode: String
         get() {
             val saved = prefs.getString(KEY_TYPING_MODE, null)
@@ -51,11 +61,10 @@ class KeyboardPreferences(context: Context) {
     }
 
     var spacebarSwipeAction: String
-        get() = prefs.getString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH)
-            ?.takeIf { it in VALID_SWIPE_ACTIONS } ?: SWIPE_MODE_SWITCH
+        get() = SWIPE_CURSOR_SLIDE
         set(value) {
-            val normalized = if (value in VALID_SWIPE_ACTIONS) value else SWIPE_MODE_SWITCH
-            prefs.edit().putString(KEY_SPACEBAR_SWIPE_ACTION, normalized).apply()
+            // Spacebar horizontal drag is dedicated exclusively to smooth cursor slide
+            prefs.edit().putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_CURSOR_SLIDE).apply()
         }
 
     var portraitHeightDp: Int
@@ -115,9 +124,9 @@ class KeyboardPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_SHOW_NUMBER_ROW, false)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_NUMBER_ROW, value).apply()
 
-    var keySoundEnabled: Boolean
-        get() = prefs.getBoolean(KEY_SOUND_ENABLED_V2, false)
-        set(value) = prefs.edit().putBoolean(KEY_SOUND_ENABLED_V2, value).apply()
+    var hapticFeedbackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, value).apply()
 
     var themeMode: String
         get() = prefs.getString(KEY_THEME_MODE, THEME_DARK) ?: THEME_DARK
@@ -223,9 +232,11 @@ class KeyboardPreferences(context: Context) {
             .putInt(KEY_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT)
             .putBoolean(KEY_BOLD_LABELS, false)
             .putBoolean(KEY_SHOW_NUMBER_ROW, false)
-            .putBoolean(KEY_SOUND_ENABLED_V2, false)
+            .putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+            .remove(LEGACY_KEY_SOUND_ENABLED)
+            .remove(LEGACY_KEY_SOUND_ENABLED_V2)
             .putString(KEY_THEME_MODE, THEME_DARK)
-            .putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH)
+            .putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_CURSOR_SLIDE)
             .putBoolean(KEY_AUTO_PROOFREAD_VOICE, true)
             .putInt(KEY_VOICE_AUTO_STOP_SECONDS, DEFAULT_VOICE_AUTO_STOP_SECONDS)
             .apply()
@@ -253,7 +264,9 @@ class KeyboardPreferences(context: Context) {
         const val KEY_FONT_SCALE_PERCENT = "key_font_scale_percent"
         const val KEY_BOLD_LABELS = "bold_key_labels"
         const val KEY_SHOW_NUMBER_ROW = "show_number_row"
-        const val KEY_SOUND_ENABLED_V2 = "key_sound_enabled_v2"
+        const val KEY_HAPTIC_FEEDBACK_ENABLED = "haptic_feedback_enabled"
+        private const val LEGACY_KEY_SOUND_ENABLED = "key_sound_enabled"
+        private const val LEGACY_KEY_SOUND_ENABLED_V2 = "key_sound_enabled_v2"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_CLIPBOARD_TTL_MINUTES = "clipboard_ttl_minutes"
         const val KEY_STT_PROVIDER = "stt_provider"
@@ -302,8 +315,9 @@ class KeyboardPreferences(context: Context) {
         const val MIN_FONT_SCALE_PERCENT = 80
         const val MAX_FONT_SCALE_PERCENT = 145
 
-        // Default 6.5 hours (390 minutes) within the 6-7 hour unpinned TTL window
+        // Default 6.5 hours (390 minutes = 23_400_000 ms) unpinned TTL
         const val DEFAULT_CLIPBOARD_TTL_MINUTES = 390
+        const val DEFAULT_CLIPBOARD_TTL_MS = 23_400_000L
         const val MIN_CLIPBOARD_TTL_MINUTES = 15
         const val MAX_CLIPBOARD_TTL_MINUTES = 10080
 

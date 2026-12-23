@@ -91,6 +91,9 @@ class VoiceTypingController(
     private var recordingJob: Job? = null
     private var transcriptionJob: Job? = null
 
+    @Volatile
+    private var activeAudioRecord: AudioRecord? = null
+
     private val isRecordingFallback = AtomicBoolean(false)
     private val activeFlag = AtomicBoolean(false)
     private val destroyedFlag = AtomicBoolean(false)
@@ -230,6 +233,7 @@ class VoiceTypingController(
         recordingJob = null
         transcriptionJob?.cancel()
         transcriptionJob = null
+        runCatching { activeAudioRecord?.stop() }
 
         mainHandler.post {
             releaseSpeechRecognizer()
@@ -259,6 +263,7 @@ class VoiceTypingController(
         mainHandler.removeCallbacksAndMessages(null)
         recordingJob?.cancel()
         transcriptionJob?.cancel()
+        runCatching { activeAudioRecord?.stop() }
         mainHandler.post {
             releaseSpeechRecognizer()
             abandonVoiceAudioFocus()
@@ -651,6 +656,7 @@ class VoiceTypingController(
         val readBytes = ByteArray(readShorts.size * 2)
 
         try {
+            activeAudioRecord = audioRecord
             attachAudioEffects(audioRecord.audioSessionId)
             audioRecord.startRecording()
 
@@ -703,6 +709,7 @@ class VoiceTypingController(
                     } catch (_: Exception) {
                     }
                     audioRecord.release()
+                    activeAudioRecord = null
 
                     val micRecord = createAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, audioBufferSize, builtInMic)
                     if (micRecord == null) {
@@ -710,6 +717,7 @@ class VoiceTypingController(
                         return null
                     }
                     audioRecord = micRecord
+                    activeAudioRecord = audioRecord
                     attachAudioEffects(audioRecord.audioSessionId)
                     audioRecord.startRecording()
                     probeWindowStartMs = System.currentTimeMillis()
@@ -773,6 +781,9 @@ class VoiceTypingController(
             } catch (_: Exception) {
             }
             audioRecord.release()
+            if (activeAudioRecord === audioRecord) {
+                activeAudioRecord = null
+            }
             isRecordingFallback.set(false)
         }
 

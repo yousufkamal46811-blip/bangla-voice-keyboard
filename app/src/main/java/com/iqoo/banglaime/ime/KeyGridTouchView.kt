@@ -17,7 +17,8 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.annotation.DrawableRes
-import com.iqoo.banglaime.prefs.KeyboardPreferences
+import com.iqoo.banglaime.ui.muteAllClickSoundsRecursively
+import com.iqoo.banglaime.ui.performKeyboardHaptic
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
@@ -83,8 +84,7 @@ class KeyGridTouchView(
     private val theme: KeyboardThemeSpec,
     private val fontScalePercent: Int,
     private val boldLabels: Boolean,
-    private val spacebarSwipeAction: String,
-    private val keySoundEnabled: Boolean,
+    private var hapticEnabled: Boolean,
     private val scope: CoroutineScope,
     private val listener: KeyGridListener,
 ) : LinearLayout(context) {
@@ -97,8 +97,7 @@ class KeyGridTouchView(
     private val previewPopup: PopupWindow
     private val previewText: TextView
 
-    private val cursorStepPx = dpF(16f)
-    private val modeSwipeThresholdPx = dpF(42f)
+    private val cursorStepPx = dpF(10f)
     // Generous 24dp touch-slop so thumb jitter/roll never cancels 230ms long-press
     private val holdSlopPx = dpF(24f)
 
@@ -119,10 +118,13 @@ class KeyGridTouchView(
         setPadding(dp(2), dp(3), dp(2), dp(4))
         clipChildren = false
         clipToPadding = false
-        isSoundEffectsEnabled = keySoundEnabled
+        isSoundEffectsEnabled = false
 
-        previewText = TextView(context).apply {
+        previewText = object : TextView(context) {
+            override fun playSoundEffect(soundConstant: Int) = Unit
+        }.apply {
             gravity = Gravity.CENTER
+            isSoundEffectsEnabled = false
             setTextColor(theme.keyText)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
             typeface = Typeface.DEFAULT_BOLD
@@ -138,6 +140,14 @@ class KeyGridTouchView(
             isClippingEnabled = false
             elevation = dpF(8f)
         }
+        previewPopup.contentView?.muteAllClickSoundsRecursively()
+        muteAllClickSoundsRecursively()
+    }
+
+    override fun playSoundEffect(soundConstant: Int) = Unit
+
+    fun updateHapticEnabled(enabled: Boolean) {
+        hapticEnabled = enabled
     }
 
     fun setRows(rows: List<KeyRowSpec>) {
@@ -151,11 +161,13 @@ class KeyGridTouchView(
         val radius = dpF(7f)
 
         rows.forEach { rowSpec ->
-            val rowLayout = LinearLayout(context).apply {
+            val rowLayout = object : LinearLayout(context) {
+                override fun playSoundEffect(soundConstant: Int) = Unit
+            }.apply {
                 orientation = HORIZONTAL
                 clipChildren = false
                 clipToPadding = false
-                isSoundEffectsEnabled = keySoundEnabled
+                isSoundEffectsEnabled = false
                 layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, rowSpec.weight)
                 tag = rowSpec.sideInsetPercent
             }
@@ -170,7 +182,6 @@ class KeyGridTouchView(
                     insetV = insetV,
                     fontScale = fontScalePercent / 100f,
                     bold = boldLabels,
-                    soundEnabled = keySoundEnabled,
                 ).apply {
                     layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, spec.weight)
                 }
@@ -181,6 +192,7 @@ class KeyGridTouchView(
             rowViews.add(rowLayout)
             rowKeyCaps.add(caps)
         }
+        muteAllClickSoundsRecursively()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -244,7 +256,7 @@ class KeyGridTouchView(
                 cleanupSessionTimers(oldSession)
                 oldSession.keyView.setKeyPressed(false)
                 dismissPreview()
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                 listener.onKeyTap(oldSession.keyView.spec)
             }
         }
@@ -267,7 +279,7 @@ class KeyGridTouchView(
 
         if (target.spec.action == KeyAction.BACKSPACE) {
             // Stage 1: Single tap deletes 1 Unicode grapheme cluster (or last Avro composing char)
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
             listener.onKeyTap(target.spec)
             session.repeatJob = scope.launch {
                 val startTime = SystemClock.uptimeMillis()
@@ -276,7 +288,7 @@ class KeyGridTouchView(
                 while (isActive) {
                     val elapsed = SystemClock.uptimeMillis() - startTime
                     if (elapsed >= BACKSPACE_STAGE3_START_MS) break
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                     listener.onKeyTap(target.spec)
                     val progress = ((elapsed - BACKSPACE_STAGE2_START_MS).toFloat() /
                         (BACKSPACE_STAGE3_START_MS - BACKSPACE_STAGE2_START_MS).toFloat()).coerceIn(0f, 1f)
@@ -285,7 +297,7 @@ class KeyGridTouchView(
                 }
                 // Stage 3 (>1100ms): Rapid whole-word deletion every 90ms
                 while (isActive) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                     listener.onBackspaceWord()
                     delay(BACKSPACE_WORD_INTERVAL_MS)
                 }
@@ -298,24 +310,15 @@ class KeyGridTouchView(
     private fun handlePointerMove(session: PointerSession, x: Float, y: Float) {
         val spec = session.keyView.spec
         if (spec.action == KeyAction.SPACE) {
-            if (spacebarSwipeAction == KeyboardPreferences.SWIPE_CURSOR_SLIDE) {
-                val delta = x - session.lastAnchorX
-                if (abs(delta) >= cursorStepPx) {
-                    session.consumedBySwipe = true
-                    val steps = (delta / cursorStepPx).toInt()
-                    if (steps != 0) {
-                        session.lastAnchorX += steps * cursorStepPx
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        listener.onSpaceCursorSlide(steps)
-                    }
-                }
-            } else {
-                val totalDx = x - session.downX
-                if (!session.consumedBySwipe && abs(totalDx) >= modeSwipeThresholdPx) {
-                    session.consumedBySwipe = true
-                    session.keyView.setKeyPressed(false)
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    listener.onSpaceModeSwipe(forward = totalDx > 0f)
+            // Dedicated conflict-free cursor slide (10dp per character)
+            val delta = x - session.lastAnchorX
+            if (abs(delta) >= cursorStepPx) {
+                session.consumedBySwipe = true
+                val steps = (delta / cursorStepPx).toInt()
+                if (steps != 0) {
+                    session.lastAnchorX += steps * cursorStepPx
+                    performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
+                    listener.onSpaceCursorSlide(steps)
                 }
             }
             return
@@ -358,7 +361,7 @@ class KeyGridTouchView(
         if (session.consumedByLongPress || session.consumedBySwipe) return
         if (session.keyView.spec.action == KeyAction.BACKSPACE) return
 
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
         listener.onKeyTap(session.keyView.spec)
     }
 
@@ -372,7 +375,7 @@ class KeyGridTouchView(
             session.consumedByLongPress = true
             session.keyView.setKeyPressed(false)
             dismissPreview()
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.LONG_PRESS)
             listener.onKeyLongPress(spec)
         }
         session.longPressRunnable = runnable
@@ -475,7 +478,6 @@ class KeyGridTouchView(
         private val insetV: Int,
         fontScale: Float,
         bold: Boolean,
-        soundEnabled: Boolean,
     ) : FrameLayout(context) {
 
         private val normalBgColor: Int = when {
@@ -489,7 +491,7 @@ class KeyGridTouchView(
 
         init {
             background = normalDrawable
-            isSoundEffectsEnabled = soundEnabled
+            isSoundEffectsEnabled = false
             contentDescription = spec.contentDescription ?: spec.primaryLabel
 
             val fgColor = if (spec.isAccent) theme.keyActionText else theme.keyText
@@ -546,6 +548,8 @@ class KeyGridTouchView(
         fun setKeyPressed(pressed: Boolean) {
             background = if (pressed) pressedDrawable else normalDrawable
         }
+
+        override fun playSoundEffect(soundConstant: Int) = Unit
     }
 
     companion object {

@@ -37,6 +37,7 @@ interface TextEditPadListener {
 class TextEditPadView(
     context: Context,
     private val theme: KeyboardThemeSpec,
+    private val hapticEnabled: Boolean,
     private val scope: CoroutineScope,
     private val listener: TextEditPadListener,
 ) : LinearLayout(context) {
@@ -135,7 +136,10 @@ class TextEditPadView(
         grid.addView(leftCol)
         grid.addView(rightCol)
         addView(grid)
+        muteAllClickSoundsRecursively()
     }
+
+    override fun playSoundEffect(soundConstant: Int) = Unit
 
     override fun onDetachedFromWindow() {
         repeatJob?.cancel()
@@ -172,7 +176,7 @@ class TextEditPadView(
             setMargins(dp(3), dp(3), dp(3), dp(3))
         }
         setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
             onClick()
         }
     }
@@ -195,7 +199,7 @@ class TextEditPadView(
             setMargins(dp(2), dp(3), dp(2), dp(3))
         }
         setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
             onClick()
         }
     }
@@ -217,7 +221,7 @@ class TextEditPadView(
         setOnTouchListener { v, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    v.performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                     listener.onMoveCursor(keyCode, isSelecting)
                     repeatJob?.cancel()
                     repeatJob = scope.launch {
@@ -251,7 +255,7 @@ class TextEditPadView(
         setOnTouchListener { v, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    v.performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                     listener.onBackspace()
                     repeatJob?.cancel()
                     repeatJob = scope.launch {

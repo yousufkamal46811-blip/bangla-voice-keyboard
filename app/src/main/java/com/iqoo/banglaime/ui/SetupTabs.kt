@@ -436,7 +436,7 @@ fun KeyboardSettingsTab(
     onSetSpacebarSwipeAction: (String) -> Unit,
     onSetShowNumberRow: (Boolean) -> Unit,
     onSetBoldKeyLabels: (Boolean) -> Unit,
-    onSetKeySoundEnabled: (Boolean) -> Unit,
+    onSetHapticFeedbackEnabled: (Boolean) -> Unit,
     onSetThemeMode: (String) -> Unit,
     onSetPortraitHeight: (Int) -> Unit,
     onSetLandscapeHeight: (Int) -> Unit,
@@ -501,23 +501,11 @@ fun KeyboardSettingsTab(
                 }
 
                 Text("Spacebar Horizontal Swipe", style = MaterialTheme.typography.titleSmall)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = state.spacebarSwipeAction == KeyboardPreferences.SWIPE_MODE_SWITCH,
-                        onClick = { onSetSpacebarSwipeAction(KeyboardPreferences.SWIPE_MODE_SWITCH) },
-                        label = { Text("Mode Switch") },
-                        modifier = Modifier.testTag("swipe_mode_switch_chip"),
-                    )
-                    FilterChip(
-                        selected = state.spacebarSwipeAction == KeyboardPreferences.SWIPE_CURSOR_SLIDE,
-                        onClick = { onSetSpacebarSwipeAction(KeyboardPreferences.SWIPE_CURSOR_SLIDE) },
-                        label = { Text("Cursor Slide") },
-                        modifier = Modifier.testTag("swipe_cursor_slide_chip"),
-                    )
-                }
+                Text(
+                    text = "Horizontal drag on Spacebar is dedicated to smooth cursor sliding (10dp per character). Use the toolbar mode chip to switch between অভ্র, বাংলা, and English.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
                 ToggleSettingRow(
                     title = "Dedicated Number Row",
@@ -534,11 +522,11 @@ fun KeyboardSettingsTab(
                     onCheckedChange = onSetBoldKeyLabels,
                 )
                 ToggleSettingRow(
-                    title = "Key Click Sound",
-                    subtitle = "Muted by default for silent typing; toggle ON to hear system key clicks",
-                    checked = state.keySoundEnabled,
-                    testTag = "toggle_key_sound",
-                    onCheckedChange = onSetKeySoundEnabled,
+                    title = "Vibration / Haptics",
+                    subtitle = "Subtle tactile tap feedback (turn OFF for completely silent haptics)",
+                    checked = state.hapticFeedbackEnabled,
+                    testTag = "toggle_haptic_feedback",
+                    onCheckedChange = onSetHapticFeedbackEnabled,
                 )
             }
         }
@@ -1222,14 +1210,15 @@ fun ClipboardVaultTab(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = clip.content,
+                                text = clip.content.take(400),
                                 style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = buildString {
                                     if (clip.isPinned) append("Pinned • ")
+                                    if (clip.content.length > 400) append("${clip.content.length} chars • ")
                                     append(timeFormatter.format(Date(clip.createdAt)))
                                 },
                                 style = MaterialTheme.typography.labelSmall,

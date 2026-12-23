@@ -141,23 +141,23 @@ class ResizePanelView(
         )
         body.addView(toggleRow)
 
-        val soundRow = LinearLayout(context).apply {
+        val hapticRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
         }
-        soundRow.addView(
+        hapticRow.addView(
             createToggleChip(
-                labelOn = "কী সাউন্ড: ON",
-                labelOff = "কী সাউন্ড: OFF",
-                initial = prefs.keySoundEnabled,
+                labelOn = "ভাইব্রেশন (Haptic): ON",
+                labelOff = "ভাইব্রেশন (Haptic): OFF",
+                initial = prefs.hapticFeedbackEnabled,
             ) { checked ->
-                prefs.keySoundEnabled = checked
+                prefs.hapticFeedbackEnabled = checked
                 listener.onLayoutConfigChanged()
             },
         )
-        body.addView(soundRow)
+        body.addView(hapticRow)
 
         // Voice silence auto-stop timeout chips (18s continuous default / 6s hands-free)
         body.addView(buildSectionLabel("ভয়েস অটো-স্টপ (Silence Timeout)"))
@@ -181,7 +181,7 @@ class ResizePanelView(
         }
         body.addView(voiceTimeoutRow)
 
-        // Spacebar swipe behavior
+        // Dedicated conflict-free Spacebar cursor slide indicator
         body.addView(buildSectionLabel("স্পেসবার সোয়াইপ"))
         val swipeRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -189,19 +189,9 @@ class ResizePanelView(
                 bottomMargin = dp(8)
             }
         }
-        val swipeButtons = mutableListOf<Pair<String, TextView>>()
-        listOf(
-            KeyboardPreferences.SWIPE_MODE_SWITCH to "Mode Switch (অভ্র/বাংলা/ENG)",
-            KeyboardPreferences.SWIPE_CURSOR_SLIDE to "Cursor Slide",
-        ).forEach { (action, label) ->
-            val btn = createChip(label, active = prefs.spacebarSwipeAction == action) {
-                prefs.spacebarSwipeAction = action
-                swipeButtons.forEach { (k, v) -> styleChip(v, k == action) }
-                listener.onLayoutConfigChanged()
-            }.apply { (layoutParams as LayoutParams).marginEnd = dp(6) }
-            swipeButtons.add(action to btn)
-            swipeRow.addView(btn)
-        }
+        swipeRow.addView(
+            createChip("Cursor Slide (10dp) • ভাষা বদলাতে টুলবার বাটন", active = true) {},
+        )
         body.addView(swipeRow)
 
         // Alignment chips
@@ -296,7 +286,10 @@ class ResizePanelView(
 
         scroll.addView(body)
         addView(scroll)
+        muteAllClickSoundsRecursively()
     }
+
+    override fun playSoundEffect(soundConstant: Int) = Unit
 
     private fun buildSectionLabel(text: String): TextView = TextView(context).apply {
         this.text = text
@@ -353,7 +346,7 @@ class ResizePanelView(
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(32))
             styleChip(this, active)
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                 onClick()
             }
         }
@@ -367,7 +360,7 @@ class ResizePanelView(
         var state = initial
         return createChip(if (state) labelOn else labelOff, active = state) {}.apply {
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                performKeyboardHaptic(prefs.hapticFeedbackEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                 state = !state
                 text = if (state) labelOn else labelOff
                 styleChip(this, state)

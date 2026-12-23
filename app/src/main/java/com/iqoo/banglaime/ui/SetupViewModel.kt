@@ -42,7 +42,7 @@ data class SetupUiState(
     val bottomOffsetDp: Int = KeyboardPreferences.DEFAULT_BOTTOM_OFFSET_DP,
     val keyFontScalePercent: Int = KeyboardPreferences.DEFAULT_FONT_SCALE_PERCENT,
     val boldKeyLabels: Boolean = false,
-    val keySoundEnabled: Boolean = false,
+    val hapticFeedbackEnabled: Boolean = true,
     val showNumberRow: Boolean = false,
     val themeMode: String = KeyboardPreferences.THEME_DARK,
     val clipboardTtlMinutes: Int = KeyboardPreferences.DEFAULT_CLIPBOARD_TTL_MINUTES,
@@ -101,7 +101,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
             bottomOffsetDp = prefs.bottomOffsetDp,
             keyFontScalePercent = prefs.keyFontScalePercent,
             boldKeyLabels = prefs.boldKeyLabels,
-            keySoundEnabled = prefs.keySoundEnabled,
+            hapticFeedbackEnabled = prefs.hapticFeedbackEnabled,
             showNumberRow = prefs.showNumberRow,
             themeMode = prefs.themeMode,
             clipboardTtlMinutes = prefs.clipboardTtlMinutes,
@@ -215,9 +215,9 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(boldKeyLabels = bold) }
     }
 
-    fun setKeySoundEnabled(enabled: Boolean) {
-        prefs.keySoundEnabled = enabled
-        _uiState.update { it.copy(keySoundEnabled = enabled) }
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        prefs.hapticFeedbackEnabled = enabled
+        _uiState.update { it.copy(hapticFeedbackEnabled = enabled) }
     }
 
     fun setThemeMode(mode: String) {
@@ -266,7 +266,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
                 bottomOffsetDp = prefs.bottomOffsetDp,
                 keyFontScalePercent = prefs.keyFontScalePercent,
                 boldKeyLabels = prefs.boldKeyLabels,
-                keySoundEnabled = prefs.keySoundEnabled,
+                hapticFeedbackEnabled = prefs.hapticFeedbackEnabled,
                 showNumberRow = prefs.showNumberRow,
                 themeMode = prefs.themeMode,
                 spacebarSwipeAction = prefs.spacebarSwipeAction,
@@ -402,7 +402,16 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
 
     fun captureCurrentClipboard() {
         val cm = appContext.getSystemService(ClipboardManager::class.java) ?: return
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(appContext)?.toString()?.trim().orEmpty()
+        val clip = cm.primaryClip
+        if (clip == null) {
+            _uiState.update { it.copy(statusBanner = "System clipboard is currently empty") }
+            return
+        }
+        if (ClipboardRepository.isSensitiveClip(clip)) {
+            _uiState.update { it.copy(statusBanner = "Skipped sensitive/password clipboard item") }
+            return
+        }
+        val text = ClipboardRepository.extractClipText(appContext, clip)?.trim().orEmpty()
         if (text.isNotEmpty()) {
             viewModelScope.launch(Dispatchers.IO) {
                 clipboardRepo.saveClip(text)

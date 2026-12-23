@@ -64,6 +64,7 @@ class SetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.decorView.muteAllClickSoundsRecursively()
 
         setContent {
             val vm: SetupViewModel = viewModel()
@@ -99,6 +100,11 @@ class SetupActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        window.decorView.muteAllClickSoundsRecursively()
     }
 }
 
@@ -263,7 +269,7 @@ private fun SetupCompanionScreen(
                                 onSetSpacebarSwipeAction = viewModel::setSpacebarSwipeAction,
                                 onSetShowNumberRow = viewModel::setShowNumberRow,
                                 onSetBoldKeyLabels = viewModel::setBoldKeyLabels,
-                                onSetKeySoundEnabled = viewModel::setKeySoundEnabled,
+                                onSetHapticFeedbackEnabled = viewModel::setHapticFeedbackEnabled,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetPortraitHeight = viewModel::setPortraitHeight,
                                 onSetLandscapeHeight = viewModel::setLandscapeHeight,

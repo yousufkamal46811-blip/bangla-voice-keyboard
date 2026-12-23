@@ -12,6 +12,9 @@ interface ClipboardDao {
     @Query("SELECT * FROM clipboard_items ORDER BY is_pinned DESC, created_at DESC LIMIT 80")
     fun observeAll(): Flow<List<ClipboardItem>>
 
+    @Query("SELECT * FROM clipboard_items WHERE content_hash = :contentHash")
+    suspend fun findAllByHash(contentHash: String): List<ClipboardItem>
+
     @Query("SELECT * FROM clipboard_items WHERE content = :content LIMIT 1")
     suspend fun findByContent(content: String): ClipboardItem?
 
