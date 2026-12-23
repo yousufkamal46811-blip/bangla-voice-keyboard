@@ -42,6 +42,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -700,6 +701,7 @@ fun VoiceSettingsTab(
     onSaveWhisperConfig: (endpoint: String, model: String, apiKey: String) -> Unit,
     onSetAutoProofreadVoice: (Boolean) -> Unit,
     onSaveGeminiConfig: (model: String, apiKey: String) -> Unit,
+    onTestGeminiApi: (model: String, apiKey: String) -> Unit,
 ) {
     var endpointDraft by remember(state.whisperEndpoint) { mutableStateOf(state.whisperEndpoint) }
     var modelDraft by remember(state.whisperModel) { mutableStateOf(state.whisperModel) }
@@ -905,7 +907,11 @@ fun VoiceSettingsTab(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash").forEach { preset ->
+                    listOf(
+                        "gemini-3.5-flash-lite",
+                        "gemini-2.5-flash-lite",
+                        "gemini-flash-latest",
+                    ).forEach { preset ->
                         SuggestionChip(
                             onClick = { geminiModelDraft = preset },
                             label = { Text(preset) },
@@ -943,6 +949,54 @@ fun VoiceSettingsTab(
                         .testTag("save_gemini_config_button"),
                 ) {
                     Text("Save Gemini AI Settings")
+                }
+
+                OutlinedButton(
+                    onClick = { onTestGeminiApi(geminiModelDraft, geminiKeyDraft) },
+                    enabled = !state.isTestingGemini,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("test_gemini_api_button"),
+                ) {
+                    if (state.isTestingGemini) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Testing Gemini API...")
+                    } else {
+                        Text("Test Gemini API")
+                    }
+                }
+
+                val testResult = state.geminiTestResult
+                if (!testResult.isNullOrBlank()) {
+                    val containerColor = when (state.geminiTestSuccess) {
+                        true -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        false -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+                        null -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                    val contentColor = when (state.geminiTestSuccess) {
+                        true -> MaterialTheme.colorScheme.onPrimaryContainer
+                        false -> MaterialTheme.colorScheme.onErrorContainer
+                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = containerColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_test_result_banner"),
+                    ) {
+                        Text(
+                            text = testResult,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
                 }
             }
         }

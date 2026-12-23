@@ -112,6 +112,7 @@ class ImeService : InputMethodService() {
     private var voiceWaveform: VoiceWaveformView? = null
     private var voiceStatusText: TextView? = null
     private var voiceLocaleChip: TextView? = null
+    private var voiceDoneBtn: TextView? = null
     private var bodyHost: FrameLayout? = null
     private var clipboardAdapter: ClipboardAdapter? = null
 
@@ -173,9 +174,17 @@ class ImeService : InputMethodService() {
             prefs = prefs,
             onRequestMicPermission = { launchPermissionGate() },
             onCommitText = { text ->
-                commitPendingComposing()
-                currentInputConnection?.finishComposingText()
-                currentInputConnection?.commitText(text, 1)
+                mainHandler.post {
+                    val clean = text.trim()
+                    if (clean.isNotEmpty()) {
+                        commitPendingComposing()
+                        val liveIc = currentInputConnection
+                        if (liveIc != null) {
+                            liveIc.finishComposingText()
+                            liveIc.commitText("$clean ", 1)
+                        }
+                    }
+                }
             },
             onUiStateChanged = { state -> renderVoiceState(state) },
         )
@@ -520,7 +529,29 @@ class ImeService : InputMethodService() {
         voiceLocaleChip = localeChip
         bar.addView(localeChip)
 
-        val closeBtn = createToolbarIconButton(R.drawable.ic_kb_close, "Stop voice") {
+        // Explicit green ✓ (Done / Transcribe) button right next to ✕
+        val doneBtn = TextView(this).apply {
+            text = "✓"
+            gravity = Gravity.CENTER
+            contentDescription = "Done speaking and transcribe"
+            isSoundEffectsEnabled = prefs.keySoundEnabled
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = theme.keyDrawable(dp(15).toFloat(), 0xFF10B981.toInt())
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30)).apply {
+                marginStart = dp(5)
+                marginEnd = dp(2)
+            }
+            setOnClickListener {
+                tapHaptic(this)
+                voiceController.stopAndTranscribe()
+            }
+        }
+        voiceDoneBtn = doneBtn
+        bar.addView(doneBtn)
+
+        val closeBtn = createToolbarIconButton(R.drawable.ic_kb_close, "Cancel voice") {
             mainHandler.removeCallbacks(hideVoiceStripRunnable)
             voiceController.stopAll()
             showVoiceStrip = false
@@ -727,7 +758,12 @@ class ImeService : InputMethodService() {
             )
         }
         voiceLocaleChip?.text = state.localeTag
-        voiceStatusText?.text = state.partialText.ifBlank { state.statusText }
+        voiceStatusText?.apply {
+            text = state.partialText.ifBlank { state.statusText }
+            setTextColor(if (state.errorMessage != null) 0xFFFCA5A5.toInt() else theme.keyText)
+        }
+        voiceDoneBtn?.visibility = if (state.isListening) View.VISIBLE else View.GONE
+
         if (state.isListening) {
             voiceWaveform?.pushRmsLevel(state.rmsDb, isFallback)
         } else {
@@ -737,9 +773,9 @@ class ImeService : InputMethodService() {
         updateTopBarMode()
         updateToolbarTints()
 
-        // Auto-return to normal sleek toolbar 1.2s after voice completion/idle
+        // Keep errors visible for 4 full seconds; return cleanly after completion
         if (!state.isListening && !state.isProcessing && showVoiceStrip) {
-            val delayMs = if (state.errorMessage != null) 2200L else 1200L
+            val delayMs = if (state.errorMessage != null) 4_000L else 1_600L
             mainHandler.postDelayed(hideVoiceStripRunnable, delayMs)
         }
     }
@@ -776,30 +812,34 @@ class ImeService : InputMethodService() {
         }
 
         proofreadJob?.cancel()
-        transientStatus = "✨ AI বানান ঠিক করছে..."
+        transientStatus = "⏳ Gemini বানান ঠিক করছে..."
         mainHandler.removeCallbacks(clearTransientStatusRunnable)
         refreshCenterStrip()
 
         proofreadJob = serviceScope.launch {
             val result = GeminiProofreader.proofread(targetText, prefs)
-            val corrected = result.getOrNull()?.takeIf { it.isNotBlank() }
+            val corrected = result.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
             if (corrected != null) {
-                val activeIc = currentInputConnection
-                if (activeIc != null) {
-                    activeIc.beginBatchEdit()
+                val liveIc = currentInputConnection
+                if (liveIc != null) {
+                    liveIc.finishComposingText()
+                    liveIc.beginBatchEdit()
                     if (replaceSelection) {
-                        activeIc.commitText(corrected, 1)
+                        liveIc.commitText(corrected, 1)
                     } else {
                         val leadingSpaces = targetText.takeWhile { it == ' ' }
                         val trailingSpace = if (targetText.endsWith(" ")) " " else ""
-                        activeIc.deleteSurroundingText(replaceCountBeforeCursor, 0)
-                        activeIc.commitText("$leadingSpaces$corrected$trailingSpace", 1)
+                        liveIc.deleteSurroundingText(replaceCountBeforeCursor, 0)
+                        liveIc.commitText("$leadingSpaces$corrected$trailingSpace", 1)
                     }
-                    activeIc.endBatchEdit()
+                    liveIc.endBatchEdit()
                 }
-                showTransientMessage("✨ বানান ঠিক হয়েছে", 1400L)
+                showTransientMessage("✅ লেখা হয়েছে", 1600L)
             } else {
-                showTransientMessage("AI সংযোগ ব্যর্থ", 1800L)
+                showTransientMessage(
+                    GeminiProofreader.formatShortUiError(result.exceptionOrNull()),
+                    4_000L,
+                )
             }
         }
     }

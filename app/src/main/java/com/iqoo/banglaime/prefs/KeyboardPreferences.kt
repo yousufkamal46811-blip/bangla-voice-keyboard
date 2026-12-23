@@ -170,13 +170,13 @@ class KeyboardPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_PREFER_BUILT_IN_MIC, value).apply()
 
     var geminiApiKey: String
-        get() = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_GEMINI_API_KEY, value.trim()).apply()
+        get() = sanitizeGeminiApiKey(prefs.getString(KEY_GEMINI_API_KEY, "") ?: "")
+        set(value) = prefs.edit().putString(KEY_GEMINI_API_KEY, sanitizeGeminiApiKey(value)).apply()
 
     var geminiModel: String
-        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+        get() = sanitizeGeminiModel(prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL)
         set(value) {
-            val cleaned = value.trim().ifEmpty { DEFAULT_GEMINI_MODEL }
+            val cleaned = sanitizeGeminiModel(value)
             prefs.edit().putString(KEY_GEMINI_MODEL, cleaned).apply()
         }
 
@@ -309,9 +309,29 @@ class KeyboardPreferences(context: Context) {
 
         const val DEFAULT_WHISPER_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
         const val DEFAULT_WHISPER_MODEL = "whisper-large-v3"
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private const val MAX_RECENT_EMOJIS = 24
+
+        fun sanitizeGeminiApiKey(raw: String): String =
+            raw.replace(WHITESPACE_REGEX, "")
+
+        fun sanitizeGeminiModel(raw: String): String =
+            raw.replace(WHITESPACE_REGEX, "")
+                .removePrefix("models/")
+                .removePrefix("/")
+                .ifEmpty { DEFAULT_GEMINI_MODEL }
+
+        fun fallbackGeminiModels(preferredModel: String): List<String> {
+            val cleanModel = sanitizeGeminiModel(preferredModel)
+            return listOf(
+                cleanModel,
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash-lite",
+                "gemini-flash-latest",
+            ).distinct()
+        }
 
         fun normalizeProvider(value: String): String {
             return when (value.trim().lowercase()) {

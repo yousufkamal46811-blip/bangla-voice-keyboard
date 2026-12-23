@@ -144,7 +144,10 @@ private fun SetupCompanionScreen(
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             },
             onCommitText = { committed ->
-                viewModel.appendSandboxText(committed)
+                val clean = committed.trim()
+                if (clean.isNotEmpty()) {
+                    viewModel.appendSandboxText("$clean ")
+                }
             },
             onUiStateChanged = { nextState ->
                 voiceUiState = nextState
@@ -277,6 +280,7 @@ private fun SetupCompanionScreen(
                                 onSaveWhisperConfig = viewModel::saveWhisperConfig,
                                 onSetAutoProofreadVoice = viewModel::setAutoProofreadVoice,
                                 onSaveGeminiConfig = viewModel::saveGeminiConfig,
+                                onTestGeminiApi = viewModel::testGeminiApi,
                             )
                             3 -> ClipboardVaultTab(
                                 state = uiState,

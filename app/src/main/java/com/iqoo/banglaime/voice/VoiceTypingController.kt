@@ -123,17 +123,31 @@ class VoiceTypingController(
 
     fun currentLocale(): String = if (prefs.isBanglaMode) "bn-BD" else "en-US"
 
-    fun toggleListening(forceFallback: Boolean = false) {
+    fun stopAndTranscribe() {
         if (destroyedFlag.get()) return
-
         if (isRecordingFallback.get()) {
-            // Second tap finishes fallback AudioRecord capture and uploads immediately
+            // Stop AudioRecord cleanly so the coroutine immediately uploads & transcribes
             isRecordingFallback.set(false)
             return
         }
+        if (currentState.engine == EngineType.ANDROID_SPEECH && currentState.isListening) {
+            mainHandler.post {
+                runCatching { speechRecognizer?.stopListening() }
+            }
+        }
+    }
 
-        if (isActiveSession) {
-            stopAll(finalStatus = idleLabel())
+    fun toggleListening(forceFallback: Boolean = false) {
+        if (destroyedFlag.get()) return
+
+        if (isRecordingFallback.get() || currentState.isListening) {
+            // Tapping Mic while recording ALWAYS stops & transcribes (never cancels)
+            stopAndTranscribe()
+            return
+        }
+
+        if (currentState.isProcessing) {
+            // Do not cancel an in-flight transcription on accidental Mic tap (only ✕ cancels)
             return
         }
 
@@ -491,12 +505,12 @@ class VoiceTypingController(
         activeFlag.set(true)
         isRecordingFallback.set(true)
 
-        val engineLabel = when {
-            resolvedGemini -> "Gemini ভয়েস"
-            isGoogleStt -> "Google STT"
-            else -> "Whisper"
-        }
         val activeEngine = if (resolvedGemini) EngineType.GEMINI_AUDIO else EngineType.WHISPER_FALLBACK
+        val listeningStatus = reason ?: if (prefs.isBanglaMode) {
+            "🎙️ শুনছি... (থামাতে মাইক বা ✓ চাপুন)"
+        } else {
+            "🎙️ Listening... (tap mic or ✓)"
+        }
 
         emitState(
             VoiceUiState(
@@ -504,11 +518,7 @@ class VoiceTypingController(
                 isProcessing = false,
                 engine = activeEngine,
                 localeTag = locale,
-                statusText = reason ?: if (prefs.isBanglaMode) {
-                    "$engineLabel শুনছে... (কথা বলুন)"
-                } else {
-                    "$engineLabel listening... (speak now)"
-                },
+                statusText = listeningStatus,
                 partialText = "",
                 rmsDb = 0f,
                 isFallback = !resolvedGemini,
@@ -518,19 +528,15 @@ class VoiceTypingController(
         fallbackCaptureJob?.cancel()
         fallbackCaptureJob = scope.launch {
             val rawPcm = recordPcmWithSourceFailover()
-            if (rawPcm == null || rawPcm.size < MIN_VALID_PCM_BYTES) {
+            if (rawPcm == null) {
                 abandonVoiceAudioFocus()
                 activeFlag.set(false)
-                emitState(
-                    VoiceUiState(
-                        isListening = false,
-                        isProcessing = false,
-                        engine = EngineType.IDLE,
-                        localeTag = locale,
-                        statusText = if (prefs.isBanglaMode) "অডিও পাওয়া যায়নি" else "No audio captured",
-                        isFallback = !resolvedGemini,
-                    ),
-                )
+                return@launch
+            }
+            if (rawPcm.size < MIN_VALID_PCM_BYTES || measurePeakAbs(rawPcm) < MIN_AUDIBLE_PEAK) {
+                abandonVoiceAudioFocus()
+                activeFlag.set(false)
+                emitError(if (prefs.isBanglaMode) "⚠️ অডিও শোনা যায়নি" else "⚠️ No audible speech")
                 return@launch
             }
 
@@ -604,6 +610,13 @@ class VoiceTypingController(
             var probeWindowStartMs = startMs
             var probeMaxAbs = 0
             var switchedToMicFallback = (currentSource == MediaRecorder.AudioSource.MIC)
+
+            // Ambient noise floor calibration during the first 250ms
+            var ambientRmsSum = 0.0
+            var ambientRmsCount = 0
+            var ambientCalibrated = false
+            var ambientFloorDbfs = -44f
+
             var speechDetected = false
             var lastVoiceMs = startMs
             var silenceTriggeredAtMs = 0L
@@ -611,7 +624,8 @@ class VoiceTypingController(
 
             while (scope.isActive && isRecordingFallback.get()) {
                 val now = System.currentTimeMillis()
-                if (now - startMs >= MAX_FALLBACK_DURATION_MS) {
+                val elapsedMs = now - startMs
+                if (elapsedMs >= MAX_FALLBACK_DURATION_MS) {
                     isRecordingFallback.set(false)
                     break
                 }
@@ -645,7 +659,7 @@ class VoiceTypingController(
 
                     val micRecord = createAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, minBuf * 2, builtInMic)
                     if (micRecord == null) {
-                        emitError(if (prefs.isBanglaMode) "মাইক সোর্স ব্যর্থ" else "MIC source fallback failed")
+                        emitError(if (prefs.isBanglaMode) "⚠️ মাইক সোর্স ব্যর্থ" else "⚠️ MIC source fallback failed")
                         return null
                     }
                     audioRecord = micRecord
@@ -654,6 +668,9 @@ class VoiceTypingController(
                     pcmBuffer.reset()
                     probeWindowStartMs = System.currentTimeMillis()
                     lastVoiceMs = probeWindowStartMs
+                    ambientRmsSum = 0.0
+                    ambientRmsCount = 0
+                    ambientCalibrated = false
                     continue
                 }
 
@@ -662,20 +679,35 @@ class VoiceTypingController(
                 val rms = sqrt(sumSquares / readSamples).coerceAtLeast(1.0)
                 val dbfs = (20.0 * log10(rms / 32768.0)).toFloat().coerceIn(-55f, 0f)
 
-                if (dbfs > SPEECH_THRESHOLD_DBFS) {
+                if (!ambientCalibrated) {
+                    ambientRmsSum += rms
+                    ambientRmsCount++
+                    if (now - probeWindowStartMs >= AMBIENT_CALIBRATION_MS && ambientRmsCount > 0) {
+                        val avgAmbientRms = (ambientRmsSum / ambientRmsCount).coerceAtLeast(1.0)
+                        ambientFloorDbfs = (20.0 * log10(avgAmbientRms / 32768.0)).toFloat().coerceIn(-52f, -18f)
+                        ambientCalibrated = true
+                    }
+                }
+
+                // Adaptive thresholds relative to calibrated ambient noise floor
+                val speechThresholdDbfs = maxOf(SPEECH_THRESHOLD_DBFS, ambientFloorDbfs + 7.5f).coerceAtMost(-12f)
+                val silenceFloorDbfs = (ambientFloorDbfs + 4.5f).coerceAtMost(speechThresholdDbfs - 1.5f)
+
+                if (dbfs >= speechThresholdDbfs) {
                     speechDetected = true
                     lastVoiceMs = now
                     silenceTriggeredAtMs = 0L
-                } else {
-                    if (speechDetected && now - lastVoiceMs >= POST_SPEECH_SILENCE_MS) {
-                        if (silenceTriggeredAtMs == 0L) {
-                            silenceTriggeredAtMs = now
-                        } else if (now - silenceTriggeredAtMs >= TAIL_BUFFER_MS) {
-                            isRecordingFallback.set(false)
-                            break
+                } else if (ambientCalibrated && elapsedMs >= MIN_RECORDING_BEFORE_AUTOSTOP_MS) {
+                    if (speechDetected && dbfs <= silenceFloorDbfs) {
+                        if (now - lastVoiceMs >= POST_SPEECH_SILENCE_MS) {
+                            if (silenceTriggeredAtMs == 0L) {
+                                silenceTriggeredAtMs = now
+                            } else if (now - silenceTriggeredAtMs >= TAIL_BUFFER_MS) {
+                                isRecordingFallback.set(false)
+                                break
+                            }
                         }
-                    }
-                    if (!speechDetected && now - startMs >= INITIAL_NO_SPEECH_TIMEOUT_MS) {
+                    } else if (!speechDetected && elapsedMs >= INITIAL_NO_SPEECH_TIMEOUT_MS) {
                         isRecordingFallback.set(false)
                         break
                     }
@@ -692,7 +724,7 @@ class VoiceTypingController(
                 }
             }
         } catch (e: Exception) {
-            emitError(e.localizedMessage ?: "Audio capture failed")
+            emitError("⚠️ ${e.localizedMessage?.take(32) ?: "Audio capture failed"}")
             return null
         } finally {
             releaseAudioEffects()
@@ -705,6 +737,18 @@ class VoiceTypingController(
         }
 
         return pcmBuffer.toByteArray()
+    }
+
+    private fun measurePeakAbs(pcmBytes: ByteArray): Int {
+        val sampleCount = pcmBytes.size / 2
+        var peak = 0
+        for (i in 0 until sampleCount) {
+            val lo = pcmBytes[i * 2].toInt() and 0xFF
+            val hi = pcmBytes[i * 2 + 1].toInt()
+            val absVal = abs((hi shl 8) or lo)
+            if (absVal > peak) peak = absVal
+        }
+        return peak
     }
 
     internal fun normalizePcm16(pcmBytes: ByteArray): ByteArray {
@@ -779,9 +823,9 @@ class VoiceTypingController(
                 engine = activeEngine,
                 localeTag = localeTag,
                 statusText = when {
-                    useGeminiAudio -> if (prefs.isBanglaMode) "✨ Gemini শুনছে ও লিখছে..." else "✨ Gemini transcribing..."
-                    isGoogleStt -> if (prefs.isBanglaMode) "Google STT প্রসেস করছে..." else "Transcribing with Google STT..."
-                    else -> if (prefs.isBanglaMode) "Whisper ট্রান্সক্রাইব করছে..." else "Transcribing with Whisper..."
+                    useGeminiAudio -> if (prefs.isBanglaMode) "⏳ Gemini ভয়েস লিখছে..." else "⏳ Gemini transcribing..."
+                    isGoogleStt -> if (prefs.isBanglaMode) "⏳ Google STT লিখছে..." else "⏳ Google STT transcribing..."
+                    else -> if (prefs.isBanglaMode) "⏳ Whisper লিখছে..." else "⏳ Whisper transcribing..."
                 },
                 rmsDb = 0f,
                 isFallback = !useGeminiAudio,
@@ -806,7 +850,7 @@ class VoiceTypingController(
 
                 abandonVoiceAudioFocus()
 
-                if (transcript.isNotEmpty()) {
+                if (transcript.isNotBlank()) {
                     finalizeTranscriptAndCommit(
                         rawTranscript = transcript,
                         localeTag = localeTag,
@@ -815,23 +859,12 @@ class VoiceTypingController(
                     )
                 } else {
                     activeFlag.set(false)
-                    emitState(
-                        VoiceUiState(
-                            isListening = false,
-                            isProcessing = false,
-                            engine = EngineType.IDLE,
-                            localeTag = localeTag,
-                            statusText = if (prefs.isBanglaMode) "কোনো টেক্সট পাওয়া যায়নি" else "Empty transcript",
-                            partialText = "",
-                            rmsDb = 0f,
-                            isFallback = false,
-                        ),
-                    )
+                    emitError(if (prefs.isBanglaMode) "⚠️ অডিও শোনা যায়নি" else "⚠️ Empty transcript")
                 }
             } catch (e: Exception) {
                 abandonVoiceAudioFocus()
                 activeFlag.set(false)
-                emitError(e.localizedMessage ?: "Voice upload error")
+                emitError(GeminiProofreader.formatShortUiError(e))
             }
         }
     }
@@ -842,7 +875,6 @@ class VoiceTypingController(
         model: String,
         isBangla: Boolean,
     ): String {
-        val resolvedModel = model.trim().ifEmpty { KeyboardPreferences.DEFAULT_GEMINI_MODEL }
         val prompt = if (isBangla) {
             "নিচের অডিওটি মনোযোগ দিয়ে শুনে প্রমিত ও স্বাভাবিক বাংলায় (সঠিক বানান, যুক্তবর্ণ ও যতিচিহ্নসহ) হুবহু লিখে দিন। বাংলার ভেতরে প্রচলিত ইংরেজি শব্দ বাংলা হরফেই স্বাভাবিক বানানে লিখুন। অতিরিক্ত কোনো ব্যাখ্যা বা উদ্ধৃতি চিহ্ন ছাড়া শুধু মূল কথাটুকু লিখুন।"
         } else {
@@ -854,24 +886,26 @@ class VoiceTypingController(
             .put(
                 JSONObject().apply {
                     put(
-                        "inlineData",
+                        "inline_data",
                         JSONObject().apply {
-                            put("mimeType", "audio/wav")
+                            put("mime_type", "audio/wav")
                             put("data", base64Wav)
                         },
                     )
                 },
             )
 
-        val responseBody = GeminiProofreader.postGenerateContent(
-            model = resolvedModel,
+        val response = GeminiProofreader.callGenerateContentWithFallback(
+            preferredModel = model,
             apiKey = apiKey,
             parts = parts,
-            includeThinkingConfig = true,
             connectTimeoutMs = GEMINI_AUDIO_CONNECT_TIMEOUT_MS,
             readTimeoutMs = GEMINI_AUDIO_READ_TIMEOUT_MS,
         )
-        return GeminiProofreader.extractCandidateText(responseBody)
+        if (response.modelUsed != prefs.geminiModel) {
+            prefs.geminiModel = response.modelUsed
+        }
+        return response.text
     }
 
     private fun finalizeTranscriptAndCommit(
@@ -880,37 +914,28 @@ class VoiceTypingController(
         fromFallback: Boolean,
         alreadyGeminiTranscribed: Boolean = false,
     ) {
-        val normalized = GeminiProofreader.normalizeBanglaVoiceText(rawTranscript)
+        val normalized = GeminiProofreader.normalizeBanglaVoiceText(rawTranscript).trim()
         if (normalized.isEmpty()) {
             activeFlag.set(false)
-            emitState(
-                VoiceUiState(
-                    isListening = false,
-                    isProcessing = false,
-                    engine = EngineType.IDLE,
-                    localeTag = localeTag,
-                    statusText = if (prefs.isBanglaMode) "কোনো কথা শনাক্ত হয়নি" else "No speech detected",
-                ),
-            )
+            emitError(if (prefs.isBanglaMode) "⚠️ অডিও শোনা যায়নি" else "⚠️ No speech detected")
             return
         }
 
         val shouldProofread = !alreadyGeminiTranscribed && prefs.autoProofreadVoice && prefs.geminiApiKey.isNotBlank()
         if (!shouldProofread) {
             activeFlag.set(false)
-            mainHandler.post { onCommitText("$normalized ") }
+            mainHandler.post {
+                if (!destroyedFlag.get()) {
+                    onCommitText(normalized)
+                }
+            }
             emitState(
                 VoiceUiState(
                     isListening = false,
                     isProcessing = false,
                     engine = EngineType.IDLE,
                     localeTag = localeTag,
-                    statusText = when {
-                        alreadyGeminiTranscribed && prefs.isBanglaMode -> "✨ সম্পন্ন"
-                        alreadyGeminiTranscribed -> "✨ Done"
-                        prefs.isBanglaMode -> "সম্পন্ন"
-                        else -> "Done"
-                    },
+                    statusText = if (prefs.isBanglaMode) "✅ লেখা হয়েছে" else "✅ Committed",
                     partialText = "",
                     rmsDb = 0f,
                     isFallback = false,
@@ -925,7 +950,7 @@ class VoiceTypingController(
                 isProcessing = true,
                 engine = if (fromFallback) EngineType.WHISPER_FALLBACK else EngineType.ANDROID_SPEECH,
                 localeTag = localeTag,
-                statusText = "✨ AI বানান ঠিক করছে...",
+                statusText = "⏳ Gemini বানান ঠিক করছে...",
                 partialText = "",
                 rmsDb = 0f,
                 isFallback = fromFallback,
@@ -934,23 +959,21 @@ class VoiceTypingController(
 
         uploadJob = scope.launch {
             val proofreadResult = GeminiProofreader.proofread(normalized, prefs)
-            val finalText = proofreadResult.getOrNull()?.takeIf { it.isNotBlank() } ?: normalized
-            val aiApplied = proofreadResult.isSuccess && finalText.isNotBlank()
+            val finalText = proofreadResult.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: normalized
             activeFlag.set(false)
             if (!destroyedFlag.get()) {
-                mainHandler.post { onCommitText("$finalText ") }
+                mainHandler.post {
+                    if (!destroyedFlag.get()) {
+                        onCommitText(finalText)
+                    }
+                }
                 emitState(
                     VoiceUiState(
                         isListening = false,
                         isProcessing = false,
                         engine = EngineType.IDLE,
                         localeTag = localeTag,
-                        statusText = when {
-                            aiApplied && prefs.isBanglaMode -> "✨ বানান ঠিক সম্পন্ন"
-                            aiApplied -> "✨ Proofread done"
-                            prefs.isBanglaMode -> "সম্পন্ন"
-                            else -> "Done"
-                        },
+                        statusText = if (prefs.isBanglaMode) "✅ লেখা হয়েছে" else "✅ Committed",
                         partialText = "",
                         rmsDb = 0f,
                         isFallback = false,
@@ -1274,14 +1297,17 @@ class VoiceTypingController(
         private const val SAMPLE_RATE_HZ = 16_000
         private const val SILENT_WATCHDOG_MS = 3_000L
         private const val ZERO_STREAM_PROBE_MS = 450L
-        private const val SPEECH_THRESHOLD_DBFS = -40f
-        private const val POST_SPEECH_SILENCE_MS = 2_800L
-        private const val TAIL_BUFFER_MS = 300L
+        private const val AMBIENT_CALIBRATION_MS = 250L
+        private const val MIN_RECORDING_BEFORE_AUTOSTOP_MS = 600L
+        private const val SPEECH_THRESHOLD_DBFS = -38f
+        private const val POST_SPEECH_SILENCE_MS = 1_800L
+        private const val TAIL_BUFFER_MS = 200L
         private const val INITIAL_NO_SPEECH_TIMEOUT_MS = 6_500L
         private const val MAX_FALLBACK_DURATION_MS = 45_000L
         private const val MIN_VALID_PCM_BYTES = 3_200
+        private const val MIN_AUDIBLE_PEAK = 120
         private const val GEMINI_AUDIO_CONNECT_TIMEOUT_MS = 12_000
-        private const val GEMINI_AUDIO_READ_TIMEOUT_MS = 20_000
+        private const val GEMINI_AUDIO_READ_TIMEOUT_MS = 22_000
         private const val GOOGLE_STT_ENDPOINT = "https://speech.googleapis.com/v1/speech:recognize"
     }
 }

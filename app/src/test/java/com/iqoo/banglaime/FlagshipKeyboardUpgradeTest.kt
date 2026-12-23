@@ -165,7 +165,8 @@ class FlagshipKeyboardUpgradeTest {
                   "content": {
                     "parts": [
                       { "text": "internal chain of thought", "thought": true },
-                      { "text": "আমি বাড়ি যাচ্ছি।" }
+                      { "text": "আমি বাড়ি " },
+                      { "text": "যাচ্ছি।" }
                     ]
                   }
                 }
@@ -173,6 +174,30 @@ class FlagshipKeyboardUpgradeTest {
             }
         """.trimIndent()
         assertEquals("আমি বাড়ি যাচ্ছি।", GeminiProofreader.extractCandidateText(rawJson))
+
+        // Verify diagnostic error on blocked/empty response rather than silent blank
+        val blockedJson = """{"promptFeedback":{"blockReason":"SAFETY"}}"""
+        val blockedError = runCatching { GeminiProofreader.extractCandidateTextOrThrow(blockedJson) }.exceptionOrNull()
+        assertTrue(blockedError is GeminiProofreader.GeminiApiException)
+        assertTrue((blockedError as GeminiProofreader.GeminiApiException).shortReason.contains("SAFETY"))
+
+        val maxTokenJson = """{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"hmm","thought":true}]}}]}"""
+        val maxTokError = runCatching { GeminiProofreader.extractCandidateTextOrThrow(maxTokenJson) }.exceptionOrNull()
+        assertTrue(maxTokError is GeminiProofreader.GeminiApiException)
+        assertTrue((maxTokError as GeminiProofreader.GeminiApiException).shortReason.contains("MAX_TOKENS"))
+
+        // Verify 2026 Gemini model defaults, sanitization, and fallback order
+        assertEquals("gemini-3.5-flash-lite", KeyboardPreferences.DEFAULT_GEMINI_MODEL)
+        assertEquals("AIzaTestKey123", KeyboardPreferences.sanitizeGeminiApiKey("  AIzaTest\nKey 123 \r\n"))
+        assertEquals("gemini-3.5-flash-lite", KeyboardPreferences.sanitizeGeminiModel("models/gemini-3.5-flash-lite "))
+        assertEquals(
+            listOf("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"),
+            KeyboardPreferences.fallbackGeminiModels("models/gemini-2.5-flash"),
+        )
+        assertEquals(
+            listOf("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"),
+            KeyboardPreferences.fallbackGeminiModels("gemini-3.5-flash-lite"),
+        )
 
         val normalized = GeminiProofreader.normalizeBanglaVoiceText("আমি   বাড়ি যা চ্ছি ।")
         assertEquals("আমি বাড়ি যাচ্ছি।", normalized)

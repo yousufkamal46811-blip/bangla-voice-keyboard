@@ -18,6 +18,7 @@ import com.iqoo.banglaime.clipboard.ClipboardRepository
 import com.iqoo.banglaime.ime.ImeService
 import com.iqoo.banglaime.phonetic.BanglaPhoneticEngine
 import com.iqoo.banglaime.prefs.KeyboardPreferences
+import com.iqoo.banglaime.voice.GeminiProofreader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -53,6 +54,9 @@ data class SetupUiState(
     val geminiApiKey: String = "",
     val geminiModel: String = KeyboardPreferences.DEFAULT_GEMINI_MODEL,
     val autoProofreadVoice: Boolean = true,
+    val isTestingGemini: Boolean = false,
+    val geminiTestResult: String? = null,
+    val geminiTestSuccess: Boolean? = null,
     val sandboxText: String = "",
     val phoneticInput: String = "ami bangla bhalobashi",
     val phoneticOutput: String = BanglaPhoneticEngine.transliterate("ami bangla bhalobashi"),
@@ -310,7 +314,66 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
                 geminiModel = prefs.geminiModel,
                 geminiApiKey = prefs.geminiApiKey,
                 sttProvider = prefs.sttProvider,
+                geminiTestResult = null,
+                geminiTestSuccess = null,
                 statusBanner = "Gemini Direct Audio & Proofreader settings saved",
+            )
+        }
+    }
+
+    fun testGeminiApi(modelDraft: String, apiKeyDraft: String) {
+        val cleanKey = KeyboardPreferences.sanitizeGeminiApiKey(apiKeyDraft).ifEmpty { prefs.geminiApiKey }
+        val cleanModel = KeyboardPreferences.sanitizeGeminiModel(modelDraft)
+        if (cleanKey.isNotEmpty()) {
+            prefs.geminiApiKey = cleanKey
+        }
+        prefs.geminiModel = cleanModel
+
+        _uiState.update {
+            it.copy(
+                geminiApiKey = prefs.geminiApiKey,
+                geminiModel = prefs.geminiModel,
+                isTestingGemini = true,
+                geminiTestResult = "⏳ Gemini API পরীক্ষা চলছে...",
+                geminiTestSuccess = null,
+            )
+        }
+
+        viewModelScope.launch {
+            val result = GeminiProofreader.testApiConnection(
+                apiKeyRaw = cleanKey,
+                preferredModelRaw = cleanModel,
+            )
+            result.fold(
+                onSuccess = { workingModel ->
+                    prefs.geminiModel = workingModel
+                    if (prefs.geminiApiKey.isNotBlank() && prefs.sttApiKey.isBlank()) {
+                        prefs.sttProvider = KeyboardPreferences.PROVIDER_GEMINI
+                    }
+                    _uiState.update {
+                        it.copy(
+                            geminiModel = workingModel,
+                            geminiApiKey = prefs.geminiApiKey,
+                            sttProvider = prefs.sttProvider,
+                            isTestingGemini = false,
+                            geminiTestSuccess = true,
+                            geminiTestResult = "✅ সফল! সচল মডেল: $workingModel",
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    val detail = when (error) {
+                        is GeminiProofreader.GeminiApiException -> error.detailMessage
+                        else -> error.localizedMessage ?: "Unknown error"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isTestingGemini = false,
+                            geminiTestSuccess = false,
+                            geminiTestResult = "❌ ব্যর্থ: $detail",
+                        )
+                    }
+                },
             )
         }
     }
