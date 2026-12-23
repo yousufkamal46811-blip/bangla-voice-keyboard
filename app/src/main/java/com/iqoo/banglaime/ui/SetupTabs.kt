@@ -700,6 +700,7 @@ fun VoiceSettingsTab(
     onSetPreferBuiltInMic: (Boolean) -> Unit,
     onSaveWhisperConfig: (endpoint: String, model: String, apiKey: String) -> Unit,
     onSetAutoProofreadVoice: (Boolean) -> Unit,
+    onSetVoiceAutoStopSeconds: (Int) -> Unit,
     onSaveGeminiConfig: (model: String, apiKey: String) -> Unit,
     onTestGeminiApi: (model: String, apiKey: String) -> Unit,
 ) {
@@ -772,6 +773,25 @@ fun VoiceSettingsTab(
                     testTag = "toggle_builtin_mic",
                     onCheckedChange = onSetPreferBuiltInMic,
                 )
+
+                Text("Voice Auto-Stop (Complete Silence Timeout)", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = state.voiceAutoStopSeconds == KeyboardPreferences.DEFAULT_VOICE_AUTO_STOP_SECONDS,
+                        onClick = { onSetVoiceAutoStopSeconds(KeyboardPreferences.DEFAULT_VOICE_AUTO_STOP_SECONDS) },
+                        label = { Text("18s • Continuous (Default)") },
+                        modifier = Modifier.testTag("voice_autostop_18_chip"),
+                    )
+                    FilterChip(
+                        selected = state.voiceAutoStopSeconds == KeyboardPreferences.VOICE_AUTO_STOP_HANDS_FREE_SECONDS,
+                        onClick = { onSetVoiceAutoStopSeconds(KeyboardPreferences.VOICE_AUTO_STOP_HANDS_FREE_SECONDS) },
+                        label = { Text("6s • Hands-Free") },
+                        modifier = Modifier.testTag("voice_autostop_6_chip"),
+                    )
+                }
             }
         }
 

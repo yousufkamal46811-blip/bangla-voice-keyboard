@@ -279,6 +279,7 @@ private fun SetupCompanionScreen(
                                 onSetPreferBuiltInMic = viewModel::setPreferBuiltInMic,
                                 onSaveWhisperConfig = viewModel::saveWhisperConfig,
                                 onSetAutoProofreadVoice = viewModel::setAutoProofreadVoice,
+                                onSetVoiceAutoStopSeconds = viewModel::setVoiceAutoStopSeconds,
                                 onSaveGeminiConfig = viewModel::saveGeminiConfig,
                                 onTestGeminiApi = viewModel::testGeminiApi,
                             )

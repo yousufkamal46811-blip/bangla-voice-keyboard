@@ -184,6 +184,16 @@ class KeyboardPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_PROOFREAD_VOICE, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_PROOFREAD_VOICE, value).apply()
 
+    var voiceAutoStopSeconds: Int
+        get() = prefs.getInt(KEY_VOICE_AUTO_STOP_SECONDS, DEFAULT_VOICE_AUTO_STOP_SECONDS)
+            .coerceIn(MIN_VOICE_AUTO_STOP_SECONDS, MAX_VOICE_AUTO_STOP_SECONDS)
+        set(value) = prefs.edit()
+            .putInt(
+                KEY_VOICE_AUTO_STOP_SECONDS,
+                value.coerceIn(MIN_VOICE_AUTO_STOP_SECONDS, MAX_VOICE_AUTO_STOP_SECONDS),
+            )
+            .apply()
+
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, "") ?: ""
         if (raw.isBlank()) return emptyList()
@@ -217,6 +227,7 @@ class KeyboardPreferences(context: Context) {
             .putString(KEY_THEME_MODE, THEME_DARK)
             .putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH)
             .putBoolean(KEY_AUTO_PROOFREAD_VOICE, true)
+            .putInt(KEY_VOICE_AUTO_STOP_SECONDS, DEFAULT_VOICE_AUTO_STOP_SECONDS)
             .apply()
     }
 
@@ -253,6 +264,7 @@ class KeyboardPreferences(context: Context) {
         const val KEY_GEMINI_API_KEY = "gemini_api_key"
         const val KEY_GEMINI_MODEL = "gemini_model"
         const val KEY_AUTO_PROOFREAD_VOICE = "auto_proofread_voice"
+        const val KEY_VOICE_AUTO_STOP_SECONDS = "voice_auto_stop_seconds"
         const val KEY_RECENT_EMOJIS = "recent_emojis"
 
         const val MODE_AVRO = "AVRO"
@@ -310,6 +322,11 @@ class KeyboardPreferences(context: Context) {
         const val DEFAULT_WHISPER_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
         const val DEFAULT_WHISPER_MODEL = "whisper-large-v3"
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+        const val DEFAULT_VOICE_AUTO_STOP_SECONDS = 18
+        const val VOICE_AUTO_STOP_HANDS_FREE_SECONDS = 6
+        const val MIN_VOICE_AUTO_STOP_SECONDS = 6
+        const val MAX_VOICE_AUTO_STOP_SECONDS = 60
 
         private val WHITESPACE_REGEX = Regex("\\s+")
         private const val MAX_RECENT_EMOJIS = 24

@@ -10,6 +10,7 @@ import com.iqoo.banglaime.prefs.KeyboardPreferences
 import com.iqoo.banglaime.ui.EmojiPanelView
 import com.iqoo.banglaime.ui.StickerSender
 import com.iqoo.banglaime.voice.GeminiProofreader
+import com.iqoo.banglaime.voice.VoiceTypingController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -213,5 +214,29 @@ class FlagshipKeyboardUpgradeTest {
         assertTrue(KeyboardLayouts.PROBHAT_ROW_1.size == 12)
         assertTrue(StickerSender.STICKERS.size >= 16)
         assertTrue(EmojiPanelView.VIRAL_COMBOS_AND_KAOMOJI.size >= 18)
+    }
+
+    @Test
+    fun continuousVoiceCalibrationAndTimeoutDefaultsAreSafe() {
+        assertEquals(18, KeyboardPreferences.DEFAULT_VOICE_AUTO_STOP_SECONDS)
+        assertEquals(6, KeyboardPreferences.VOICE_AUTO_STOP_HANDS_FREE_SECONDS)
+        assertEquals(200L, VoiceTypingController.CALIBRATION_SKIP_MS)
+        assertEquals(2_600L, VoiceTypingController.CHUNK_PAUSE_FLUSH_MS)
+        assertEquals(26_000L, VoiceTypingController.CHUNK_MAX_SOFT_MS)
+        assertEquals(450L, VoiceTypingController.MIN_MANUAL_FLUSH_DURATION_MS)
+
+        // Even under loud ambient noise / vibration spikes, ambient RMS clamps <= 400 and speech > 520 always registers
+        val loudRoom = VoiceTypingController.computeSpeechThresholds(1_450.0)
+        assertEquals(400.0, loudRoom.ambientRms, 0.01)
+        assertTrue(loudRoom.speechThresholdRms <= 520.0)
+        assertTrue(521.0 > loudRoom.speechThresholdRms)
+        assertTrue(loudRoom.silenceThresholdRms < loudRoom.speechThresholdRms)
+
+        // Quiet room detects soft mid-sentence speech cleanly
+        val quietRoom = VoiceTypingController.computeSpeechThresholds(95.0)
+        assertEquals(95.0, quietRoom.ambientRms, 0.01)
+        assertTrue(quietRoom.speechThresholdRms in 260.0..520.0)
+        assertTrue(521.0 > quietRoom.speechThresholdRms)
+        assertTrue(quietRoom.silenceThresholdRms < quietRoom.speechThresholdRms)
     }
 }

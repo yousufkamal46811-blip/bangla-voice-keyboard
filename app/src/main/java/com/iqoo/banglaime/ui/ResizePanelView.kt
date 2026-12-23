@@ -159,6 +159,28 @@ class ResizePanelView(
         )
         body.addView(soundRow)
 
+        // Voice silence auto-stop timeout chips (18s continuous default / 6s hands-free)
+        body.addView(buildSectionLabel("ভয়েস অটো-স্টপ (Silence Timeout)"))
+        val voiceTimeoutRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        val voiceTimeoutButtons = mutableListOf<Pair<Int, TextView>>()
+        listOf(
+            KeyboardPreferences.DEFAULT_VOICE_AUTO_STOP_SECONDS to "18s (Continuous)",
+            KeyboardPreferences.VOICE_AUTO_STOP_HANDS_FREE_SECONDS to "6s (Hands-Free)",
+        ).forEach { (seconds, label) ->
+            val btn = createChip(label, active = prefs.voiceAutoStopSeconds == seconds) {
+                prefs.voiceAutoStopSeconds = seconds
+                voiceTimeoutButtons.forEach { (k, v) -> styleChip(v, k == seconds) }
+            }.apply { (layoutParams as LayoutParams).marginEnd = dp(6) }
+            voiceTimeoutButtons.add(seconds to btn)
+            voiceTimeoutRow.addView(btn)
+        }
+        body.addView(voiceTimeoutRow)
+
         // Spacebar swipe behavior
         body.addView(buildSectionLabel("স্পেসবার সোয়াইপ"))
         val swipeRow = LinearLayout(context).apply {

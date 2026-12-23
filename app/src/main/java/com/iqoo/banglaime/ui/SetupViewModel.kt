@@ -54,6 +54,7 @@ data class SetupUiState(
     val geminiApiKey: String = "",
     val geminiModel: String = KeyboardPreferences.DEFAULT_GEMINI_MODEL,
     val autoProofreadVoice: Boolean = true,
+    val voiceAutoStopSeconds: Int = KeyboardPreferences.DEFAULT_VOICE_AUTO_STOP_SECONDS,
     val isTestingGemini: Boolean = false,
     val geminiTestResult: String? = null,
     val geminiTestSuccess: Boolean? = null,
@@ -112,6 +113,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
             geminiApiKey = prefs.geminiApiKey,
             geminiModel = prefs.geminiModel,
             autoProofreadVoice = prefs.autoProofreadVoice,
+            voiceAutoStopSeconds = prefs.voiceAutoStopSeconds,
             phoneticInput = sample,
             phoneticOutput = BanglaPhoneticEngine.transliterate(sample),
             phoneticSuggestions = BanglaPhoneticEngine.suggest(sample.substringAfterLast(' ')),
@@ -269,6 +271,7 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
                 themeMode = prefs.themeMode,
                 spacebarSwipeAction = prefs.spacebarSwipeAction,
                 autoProofreadVoice = prefs.autoProofreadVoice,
+                voiceAutoStopSeconds = prefs.voiceAutoStopSeconds,
                 statusBanner = "Layout reset to Ridmik Charcoal defaults",
             )
         }
@@ -301,6 +304,11 @@ class SetupViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoProofreadVoice(enabled: Boolean) {
         prefs.autoProofreadVoice = enabled
         _uiState.update { it.copy(autoProofreadVoice = enabled) }
+    }
+
+    fun setVoiceAutoStopSeconds(seconds: Int) {
+        prefs.voiceAutoStopSeconds = seconds
+        _uiState.update { it.copy(voiceAutoStopSeconds = prefs.voiceAutoStopSeconds) }
     }
 
     fun saveGeminiConfig(model: String, apiKey: String) {
