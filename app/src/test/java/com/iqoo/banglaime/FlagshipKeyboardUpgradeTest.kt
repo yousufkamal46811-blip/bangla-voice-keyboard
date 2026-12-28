@@ -1,14 +1,19 @@
 package com.iqoo.banglaime
 
 import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import androidx.test.core.app.ApplicationProvider
 import com.iqoo.banglaime.clipboard.ClipboardRepository
 import com.iqoo.banglaime.ime.ImeService
 import com.iqoo.banglaime.ime.KeyAction
+import com.iqoo.banglaime.ime.KeyGridTouchView
 import com.iqoo.banglaime.ime.KeyLayer
 import com.iqoo.banglaime.ime.KeyboardLayoutBuilder
 import com.iqoo.banglaime.ime.KeyboardLayouts
 import com.iqoo.banglaime.phonetic.AvroSmartDictionary
 import com.iqoo.banglaime.phonetic.BanglaPhoneticEngine
+import com.iqoo.banglaime.prediction.SmartSuggestionEngine
+import com.iqoo.banglaime.prediction.SuggestionLexicon
 import com.iqoo.banglaime.prefs.KeyboardPreferences
 import com.iqoo.banglaime.ui.EmojiPanelView
 import com.iqoo.banglaime.ui.StickerSender
@@ -68,7 +73,7 @@ class FlagshipKeyboardUpgradeTest {
         assertEquals("অ", rows[1].keys[0].longPressText)
         assertEquals("য়", rows[2].keys[1].primaryLabel)
         assertEquals("্য", rows[2].keys[1].longPressText)
-        assertEquals("◀  বাংলা  ▶", rows[3].keys.first { it.isSpacebar }.primaryLabel)
+        assertEquals("◄ বাংলা ►", rows[3].keys.first { it.isSpacebar }.primaryLabel)
     }
 
     @Test
@@ -325,5 +330,102 @@ class FlagshipKeyboardUpgradeTest {
         // screenHeight = 1000px -> max total = 460px, topBar = 100px -> max body = 360px
         assertEquals(360, ImeService.computeLandscapeBodyHeightPx(1000, 500, 100))
         assertEquals(280, ImeService.computeLandscapeBodyHeightPx(1000, 280, 100))
+    }
+
+    @Test
+    fun consolidatedUpgradeSuggestionsActionKeyAndSilenceAreCorrect() {
+        // 1. Lexicon sizes meet 2,500+ Bangla and 2,500+ English requirement
+        assertTrue("Expected >=2500 Bangla words, got ${SuggestionLexicon.BANGLA_WORDS.size}", SuggestionLexicon.BANGLA_WORDS.size >= 2500)
+        assertTrue("Expected >=2500 English words, got ${SuggestionLexicon.ENGLISH_WORDS.size}", SuggestionLexicon.ENGLISH_WORDS.size >= 2500)
+
+        val engine = SmartSuggestionEngine(context = null)
+
+        // 2. Avro suggestions
+        assertTrue(engine.suggestAvro("guru").contains("গুরুত্বপূর্ণ"))
+        val proyo = engine.suggestAvro("proyo")
+        assertTrue(proyo.contains("প্রয়োজন") && proyo.contains("প্রয়োজনীয়"))
+        val somos = engine.suggestAvro("somos")
+        assertTrue(somos.contains("সমস্যা") && somos.contains("সমাধান"))
+        assertTrue(engine.suggestAvro("kichu").contains("কিছু"))
+
+        // 3. Direct Bangla prefix autocomplete & spell-correction
+        assertTrue(engine.suggestBanglaDirect("গুরু").contains("গুরুত্বপূর্ণ"))
+        val bnProyo = engine.suggestBanglaDirect("প্রয়ো")
+        assertTrue(bnProyo.contains("প্রয়োজন") && bnProyo.contains("প্রয়োজনীয়"))
+
+        val typoPairs = listOf(
+            "পরিক্ষা" to "পরীক্ষা",
+            "সমধন" to "সমাধান",
+            "বিরক্তকর" to "বিরক্তিকর",
+            "কিভাবে" to "কীভাবে",
+            "ভূল" to "ভুল",
+            "ব্যাবহার" to "ব্যবহার",
+            "জিনিষ" to "জিনিস",
+            "পরিমান" to "পরিমাণ",
+            "সটিক" to "সঠিক",
+            "জরুরী" to "জরুরি",
+        )
+        typoPairs.forEach { (typo, expected) ->
+            assertEquals("Typo fix failed for $typo", expected, engine.suggestBanglaDirect(typo).first())
+        }
+
+        // 4. English prefix autocomplete, Damerau-Levenshtein typo correction & case preservation
+        assertTrue(engine.suggestEnglish("imp").contains("important"))
+        assertTrue(engine.suggestEnglish("ser").contains("search"))
+        assertEquals("problem", engine.suggestEnglish("problm").first())
+        assertEquals("search", engine.suggestEnglish("serch").first())
+        assertEquals("receive", engine.suggestEnglish("recieve").first())
+        assertEquals("account", engine.suggestEnglish("acount").first())
+        assertEquals("message", engine.suggestEnglish("mesage").first())
+        assertEquals("Problem", engine.suggestEnglish("Problm").first())
+        assertEquals("SEARCH", engine.suggestEnglish("SERCH").first())
+
+        // 5. Contextual next-word predictions
+        assertEquals(listOf("কি", "চাই", "মনে"), engine.suggestNextWord(KeyboardPreferences.MODE_AVRO, "আমি"))
+        assertEquals(listOf("কাছে", "মনে", "জন্য"), engine.suggestNextWord(KeyboardPreferences.MODE_BANGLA_DIRECT, "আমার"))
+        assertEquals(listOf("আছেন", "আছো", "করে"), engine.suggestNextWord(KeyboardPreferences.MODE_AVRO, "কেমন"))
+
+        // 6. Exclusive Spacebar horizontal swipe threshold (26dp, 1.2x horizontal dominance)
+        assertTrue(KeyGridTouchView.shouldTriggerSpaceModeSwipe(dxPx = 52f, dyPx = 10f, thresholdPx = 52f))
+        assertTrue(KeyGridTouchView.shouldTriggerSpaceModeSwipe(dxPx = -60f, dyPx = 20f, thresholdPx = 52f))
+        assertFalse(KeyGridTouchView.shouldTriggerSpaceModeSwipe(dxPx = 40f, dyPx = 0f, thresholdPx = 52f))
+        assertFalse(KeyGridTouchView.shouldTriggerSpaceModeSwipe(dxPx = 60f, dyPx = 55f, thresholdPx = 52f))
+
+        // 7. Dual-function bottom-right Action Key resolution
+        val searchSpec = ImeService.resolveActionKeySpec(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH)
+        assertEquals("🔍", searchSpec.label)
+        assertEquals(ImeService.Companion.ActionKeyMode.EDITOR_ACTION, searchSpec.mode)
+
+        val goSpec = ImeService.resolveActionKeySpec(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_GO)
+        assertEquals("➔", goSpec.label)
+        assertEquals(ImeService.Companion.ActionKeyMode.EDITOR_ACTION, goSpec.mode)
+
+        val sendSpec = ImeService.resolveActionKeySpec(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEND)
+        assertEquals("➤", sendSpec.label)
+        assertEquals(ImeService.Companion.ActionKeyMode.EDITOR_ACTION, sendSpec.mode)
+
+        val doneSpec = ImeService.resolveActionKeySpec(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_DONE)
+        assertEquals("✓", doneSpec.label)
+        assertEquals(ImeService.Companion.ActionKeyMode.EDITOR_ACTION, doneSpec.mode)
+
+        val webSingleLineSpec = ImeService.resolveActionKeySpec(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT,
+            EditorInfo.IME_ACTION_UNSPECIFIED,
+        )
+        assertEquals("➔", webSingleLineSpec.label)
+        assertEquals(ImeService.Companion.ActionKeyMode.ENTER_KEY_EVENT, webSingleLineSpec.mode)
+
+        val multiLineSpec = ImeService.resolveActionKeySpec(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+            EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_ENTER_ACTION,
+        )
+        assertEquals("↵", multiLineSpec.label)
+        assertEquals(ImeService.Companion.ActionKeyMode.NEWLINE, multiLineSpec.mode)
+
+        // 8. Spacebar swipe mode & key vibration default OFF under key_haptic_enabled_v3
+        val prefs = KeyboardPreferences(ApplicationProvider.getApplicationContext())
+        assertEquals("key_haptic_enabled_v3", KeyboardPreferences.KEY_HAPTIC_FEEDBACK_ENABLED)
+        assertFalse(prefs.hapticFeedbackEnabled)
+        assertEquals(KeyboardPreferences.SWIPE_MODE_SWITCH, prefs.spacebarSwipeAction)
     }
 }

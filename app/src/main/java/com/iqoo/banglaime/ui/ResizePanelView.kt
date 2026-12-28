@@ -190,7 +190,7 @@ class ResizePanelView(
             }
         }
         swipeRow.addView(
-            createChip("Cursor Slide (10dp) • ভাষা বদলাতে টুলবার বাটন", active = true) {},
+            createChip("◄ ► Spacebar Swipe: অভ্র / বাংলা / English", active = true) {},
         )
         body.addView(swipeRow)
 

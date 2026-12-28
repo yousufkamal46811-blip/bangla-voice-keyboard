@@ -213,9 +213,9 @@ object KeyboardLayouts {
     val SYMBOLS_2_ROW_3 = listOf("[", "]", "<", ">", "ৎ", "©", "®")
 
     fun spacebarLabelForMode(typingMode: String): String = when (typingMode) {
-        KeyboardPreferences.MODE_BANGLA_DIRECT -> "◀  বাংলা  ▶"
-        KeyboardPreferences.MODE_ENGLISH -> "◀  English  ▶"
-        else -> "◀  অভ্র  ▶"
+        KeyboardPreferences.MODE_BANGLA_DIRECT -> "◄ বাংলা ►"
+        KeyboardPreferences.MODE_ENGLISH -> "◄ English ►"
+        else -> "◄ অভ্র ►"
     }
 
     fun shortModeBadge(typingMode: String): String = when (typingMode) {

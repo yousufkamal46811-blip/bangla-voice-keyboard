@@ -40,6 +40,7 @@ enum class KeyAction {
     SPACE,
     ENTER,
     FORCE_NEWLINE,
+    FORCE_EDITOR_ACTION,
     EDIT_COPY,
     EDIT_CUT,
     EDIT_PASTE,
@@ -97,7 +98,7 @@ class KeyGridTouchView(
     private val previewPopup: PopupWindow
     private val previewText: TextView
 
-    private val cursorStepPx = dpF(10f)
+    private val modeSwipeThresholdPx = dpF(26f)
     // Generous 24dp touch-slop so thumb jitter/roll never cancels 230ms long-press
     private val holdSlopPx = dpF(24f)
 
@@ -109,6 +110,7 @@ class KeyGridTouchView(
         var lastAnchorX: Float,
         var consumedByLongPress: Boolean = false,
         var consumedBySwipe: Boolean = false,
+        var swipedLanguage: Boolean = false,
         var longPressRunnable: Runnable? = null,
         var repeatJob: Job? = null,
     )
@@ -310,15 +312,16 @@ class KeyGridTouchView(
     private fun handlePointerMove(session: PointerSession, x: Float, y: Float) {
         val spec = session.keyView.spec
         if (spec.action == KeyAction.SPACE) {
-            // Dedicated conflict-free cursor slide (10dp per character)
-            val delta = x - session.lastAnchorX
-            if (abs(delta) >= cursorStepPx) {
-                session.consumedBySwipe = true
-                val steps = (delta / cursorStepPx).toInt()
-                if (steps != 0) {
-                    session.lastAnchorX += steps * cursorStepPx
+            // Horizontal swipe on Spacebar is dedicated exclusively to cycling typing modes
+            if (!session.swipedLanguage) {
+                val dx = x - session.downX
+                val dy = y - session.downY
+                if (shouldTriggerSpaceModeSwipe(dx, dy, modeSwipeThresholdPx)) {
+                    session.swipedLanguage = true
+                    session.consumedBySwipe = true
+                    session.keyView.setKeyPressed(false)
                     performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
-                    listener.onSpaceCursorSlide(steps)
+                    listener.onSpaceModeSwipe(forward = dx > 0f)
                 }
             }
             return
@@ -357,8 +360,8 @@ class KeyGridTouchView(
             dismissPreview()
         }
 
-        // Strictly block normal tap commit if long-press or swipe already fired
-        if (session.consumedByLongPress || session.consumedBySwipe) return
+        // Strictly block normal tap commit if long-press or language swipe already fired
+        if (session.consumedByLongPress || session.consumedBySwipe || session.swipedLanguage) return
         if (session.keyView.spec.action == KeyAction.BACKSPACE) return
 
         performKeyboardHaptic(hapticEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
@@ -557,5 +560,13 @@ class KeyGridTouchView(
         private const val BACKSPACE_STAGE2_START_MS = 300L
         private const val BACKSPACE_STAGE3_START_MS = 1_100L
         private const val BACKSPACE_WORD_INTERVAL_MS = 90L
+        const val SPACE_MODE_SWIPE_DP = 26f
+        const val SPACE_MODE_SWIPE_RATIO = 1.2f
+
+        fun shouldTriggerSpaceModeSwipe(dxPx: Float, dyPx: Float, thresholdPx: Float): Boolean {
+            val absDx = abs(dxPx)
+            val absDy = abs(dyPx)
+            return absDx >= thresholdPx && absDx > absDy * SPACE_MODE_SWIPE_RATIO
+        }
     }
 }

@@ -42,7 +42,7 @@ data class SetupUiState(
     val bottomOffsetDp: Int = KeyboardPreferences.DEFAULT_BOTTOM_OFFSET_DP,
     val keyFontScalePercent: Int = KeyboardPreferences.DEFAULT_FONT_SCALE_PERCENT,
     val boldKeyLabels: Boolean = false,
-    val hapticFeedbackEnabled: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = false,
     val showNumberRow: Boolean = false,
     val themeMode: String = KeyboardPreferences.THEME_DARK,
     val clipboardTtlMinutes: Int = KeyboardPreferences.DEFAULT_CLIPBOARD_TTL_MINUTES,

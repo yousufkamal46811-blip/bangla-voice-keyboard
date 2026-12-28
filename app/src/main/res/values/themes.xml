@@ -10,4 +10,9 @@
         <item name="android:windowIsFloating">false</item>
         <item name="android:backgroundDimEnabled">false</item>
     </style>
+
+    <style name="SilentImeTheme" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:soundEffectsEnabled">false</item>
+        <item name="android:hapticFeedbackEnabled">false</item>
+    </style>
 </resources>

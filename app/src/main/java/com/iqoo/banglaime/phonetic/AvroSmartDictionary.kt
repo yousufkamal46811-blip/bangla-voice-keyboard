@@ -145,6 +145,8 @@ object AvroSmartDictionary {
 
     fun size(): Int = LEXICON.size
 
+    fun allEntries(): Map<String, String> = LEXICON
+
     fun lookup(rawWord: String, fallbackRuleTransliterator: (String) -> String): String? {
         if (rawWord.isBlank()) return null
         // Preserve explicit Avro uppercase controls inside word (e.g. kSh, Ng, T, D, S, N, R, Z, O)

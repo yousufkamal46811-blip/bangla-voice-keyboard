@@ -21,12 +21,14 @@ object KeyboardLayoutBuilder {
         showNumberRow: Boolean,
         banglaDigitsActive: Boolean,
         actionLabel: String,
+        enterLongPressAction: KeyAction = KeyAction.FORCE_NEWLINE,
     ): List<KeyRowSpec> {
         if (keyLayer == KeyLayer.NUMPAD) {
             return buildNumpadRows(
                 typingMode = typingMode,
                 banglaDigits = banglaDigitsActive,
                 actionLabel = actionLabel,
+                enterLongPressAction = enterLongPressAction,
             )
         }
 
@@ -159,9 +161,9 @@ object KeyboardLayoutBuilder {
 
         rows.add(
             if (keyLayer == KeyLayer.SYMBOLS_1 || keyLayer == KeyLayer.SYMBOLS_2) {
-                buildSymbolsBottomRow(typingMode, banglaDigitsActive, actionLabel)
+                buildSymbolsBottomRow(typingMode, banglaDigitsActive, actionLabel, enterLongPressAction)
             } else {
-                buildBottomRow(typingMode, keyLayer, actionLabel)
+                buildBottomRow(typingMode, keyLayer, actionLabel, enterLongPressAction)
             },
         )
         return rows
@@ -171,6 +173,7 @@ object KeyboardLayoutBuilder {
         typingMode: String,
         banglaDigits: Boolean,
         actionLabel: String,
+        enterLongPressAction: KeyAction,
     ): List<KeyRowSpec> {
         val d = if (banglaDigits) KeyboardLayouts.NUMBER_ROW_BN else KeyboardLayouts.NUMBER_ROW_EN
         // Index: d[0]=1, d[1]=2, ..., d[8]=9, d[9]=0
@@ -252,7 +255,7 @@ object KeyboardLayoutBuilder {
                     textSizeSp = 16f,
                     contentDescription = "Space",
                 ),
-                enterKeySpec(actionLabel = actionLabel, weight = 1.25f),
+                enterKeySpec(actionLabel = actionLabel, longPressAction = enterLongPressAction, weight = 1.25f),
             ),
             weight = 1.05f,
         )
@@ -263,6 +266,7 @@ object KeyboardLayoutBuilder {
         typingMode: String,
         banglaDigitsActive: Boolean,
         actionLabel: String,
+        enterLongPressAction: KeyAction,
     ): KeyRowSpec {
         val isBangla = typingMode != KeyboardPreferences.MODE_ENGLISH
         val returnLabel = if (isBangla) "অকখ" else "ABC"
@@ -318,7 +322,7 @@ object KeyboardLayoutBuilder {
                     isSpecial = true,
                     textSizeSp = 18f,
                 ),
-                enterKeySpec(actionLabel = actionLabel, weight = 1.5f),
+                enterKeySpec(actionLabel = actionLabel, longPressAction = enterLongPressAction, weight = 1.5f),
             ),
             weight = 1.05f,
         )
@@ -462,6 +466,7 @@ object KeyboardLayoutBuilder {
         typingMode: String,
         keyLayer: KeyLayer,
         actionLabel: String,
+        enterLongPressAction: KeyAction,
     ): KeyRowSpec {
         val isBangla = typingMode != KeyboardPreferences.MODE_ENGLISH
         val isDirectBangla = typingMode == KeyboardPreferences.MODE_BANGLA_DIRECT
@@ -521,20 +526,24 @@ object KeyboardLayoutBuilder {
                     isSpecial = true,
                     textSizeSp = 18f,
                 ),
-                enterKeySpec(actionLabel = actionLabel, weight = 1.55f),
+                enterKeySpec(actionLabel = actionLabel, longPressAction = enterLongPressAction, weight = 1.55f),
             ),
             weight = 1.05f,
         )
     }
 
-    private fun enterKeySpec(actionLabel: String, weight: Float): KeySpec = KeySpec(
+    private fun enterKeySpec(
+        actionLabel: String,
+        longPressAction: KeyAction,
+        weight: Float,
+    ): KeySpec = KeySpec(
         primaryLabel = actionLabel,
         action = KeyAction.ENTER,
-        longPressAction = KeyAction.FORCE_NEWLINE,
+        longPressAction = longPressAction,
         weight = weight,
         isAccent = true,
         textSizeSp = 16.5f,
-        contentDescription = "Enter",
+        contentDescription = "Action",
     )
 
     private fun shiftKeySpec(active: Boolean, capsLocked: Boolean, weight: Float): KeySpec = KeySpec(

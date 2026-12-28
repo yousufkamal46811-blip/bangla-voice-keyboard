@@ -11,11 +11,15 @@ class KeyboardPreferences(context: Context) {
     )
 
     init {
-        // Permanently purge any legacy key-sound preference keys so audio clicks can never re-enable
-        if (prefs.contains(LEGACY_KEY_SOUND_ENABLED) || prefs.contains(LEGACY_KEY_SOUND_ENABLED_V2)) {
+        // Permanently purge any legacy key-sound and old haptic preference keys so defaults apply cleanly
+        if (prefs.contains(LEGACY_KEY_SOUND_ENABLED) ||
+            prefs.contains(LEGACY_KEY_SOUND_ENABLED_V2) ||
+            prefs.contains(LEGACY_KEY_HAPTIC_ENABLED)
+        ) {
             prefs.edit()
                 .remove(LEGACY_KEY_SOUND_ENABLED)
                 .remove(LEGACY_KEY_SOUND_ENABLED_V2)
+                .remove(LEGACY_KEY_HAPTIC_ENABLED)
                 .apply()
         }
     }
@@ -61,10 +65,10 @@ class KeyboardPreferences(context: Context) {
     }
 
     var spacebarSwipeAction: String
-        get() = SWIPE_CURSOR_SLIDE
+        get() = SWIPE_MODE_SWITCH
         set(value) {
-            // Spacebar horizontal drag is dedicated exclusively to smooth cursor slide
-            prefs.edit().putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_CURSOR_SLIDE).apply()
+            // Spacebar horizontal swipe is dedicated exclusively to language/mode switching
+            prefs.edit().putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH).apply()
         }
 
     var portraitHeightDp: Int
@@ -125,7 +129,7 @@ class KeyboardPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_SHOW_NUMBER_ROW, value).apply()
 
     var hapticFeedbackEnabled: Boolean
-        get() = prefs.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+        get() = prefs.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, value).apply()
 
     var themeMode: String
@@ -232,11 +236,12 @@ class KeyboardPreferences(context: Context) {
             .putInt(KEY_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT)
             .putBoolean(KEY_BOLD_LABELS, false)
             .putBoolean(KEY_SHOW_NUMBER_ROW, false)
-            .putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+            .putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, false)
             .remove(LEGACY_KEY_SOUND_ENABLED)
             .remove(LEGACY_KEY_SOUND_ENABLED_V2)
+            .remove(LEGACY_KEY_HAPTIC_ENABLED)
             .putString(KEY_THEME_MODE, THEME_DARK)
-            .putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_CURSOR_SLIDE)
+            .putString(KEY_SPACEBAR_SWIPE_ACTION, SWIPE_MODE_SWITCH)
             .putBoolean(KEY_AUTO_PROOFREAD_VOICE, true)
             .putInt(KEY_VOICE_AUTO_STOP_SECONDS, DEFAULT_VOICE_AUTO_STOP_SECONDS)
             .apply()
@@ -264,7 +269,8 @@ class KeyboardPreferences(context: Context) {
         const val KEY_FONT_SCALE_PERCENT = "key_font_scale_percent"
         const val KEY_BOLD_LABELS = "bold_key_labels"
         const val KEY_SHOW_NUMBER_ROW = "show_number_row"
-        const val KEY_HAPTIC_FEEDBACK_ENABLED = "haptic_feedback_enabled"
+        const val KEY_HAPTIC_FEEDBACK_ENABLED = "key_haptic_enabled_v3"
+        private const val LEGACY_KEY_HAPTIC_ENABLED = "haptic_feedback_enabled"
         private const val LEGACY_KEY_SOUND_ENABLED = "key_sound_enabled"
         private const val LEGACY_KEY_SOUND_ENABLED_V2 = "key_sound_enabled_v2"
         const val KEY_THEME_MODE = "theme_mode"
